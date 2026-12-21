@@ -17,7 +17,12 @@ from decimal import Decimal
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.api.client import IGAPIError, IGClient
+from src.core.api.client import (
+    IGAPIError,
+    IGClient,
+    describe_error,
+    is_network_error,
+)
 from src.core.api_queue import (
     MARKET_ORDER_NOT_SUPPORTED_CODE,
     APIQueue,
@@ -38,7 +43,7 @@ from src.exit.trailing import (
     decide_close_reason,
 )
 from src.exit.zones.base import DayBook
-from src.feed.price_buffer import EpicBuffer, PriceBuffer
+from src.feed.price_buffer import EpicBuffer, PriceBuffer, stream_price_divisor
 from src.models.candle import CandleRecord
 from src.models.epic import Epic
 from src.models.position import Position, PositionState, PositionStrategy
@@ -219,6 +224,9 @@ class TradingService:
         # (see ``BotScheduler._revert_after_stop_loss``). Reset on every sync, so
         # it only ever holds the closes of the most recent run.
         self.reconciled_closed: list[Position] = []
+        # Whether the last ``sync_open_positions`` could not read IG's position
+        # list. Its empty result then means "unknown", never "no position".
+        self.sync_fetch_failed: bool = False
 
     async def _is_epic_open(self, epic: str) -> bool:
         """Check if a position is already open for this epic."""
@@ -483,6 +491,7 @@ class TradingService:
         *,
         close_profile: CloseProfile | None = None,
         quantity_multiplier: int = 1,
+        max_euro_risk: float | None = None,
     ) -> Position | None:
         """Open a position from a decoupled entry intent + close profile.
 
@@ -556,6 +565,7 @@ class TradingService:
             signal,
             quantity_multiplier=quantity_multiplier,
             broker_noise_buffer=self._broker_stop_buffer(buf),
+            max_euro_risk=max_euro_risk,
         )
         if position is not None:
             position.close_profile = plan.profile
@@ -741,6 +751,7 @@ class TradingService:
         quantity_multiplier: int = 1,
         *,
         broker_noise_buffer: float = 0.0,
+        max_euro_risk: float | None = None,
     ) -> Position | None:
         """Open a position based on a trading signal.
 
@@ -763,6 +774,10 @@ class TradingService:
                 follower. The underwater updater holds this open stop untouched
                 until break-even, so the cushion set here protects the whole
                 pre-break-even life — exactly the phase most exposed to bid noise.
+            max_euro_risk: Ceiling on the worst-case euro risk of this order
+                (fill to broker stop, at the quantity dealt). The order is not
+                sent above it. ``None`` = no ceiling. Set by an entry that
+                multiplies its quantity from an estimate.
 
         Returns:
             Created Position object, or None if open failed.
@@ -789,6 +804,27 @@ class TradingService:
         if snapshot.get("marketStatus") != "TRADEABLE":
             logger.info(
                 "Market %s is not tradeable: %s", epic, snapshot.get("marketStatus")
+            )
+            return None
+
+        # The levels of this order come from the candle buffer; the broker reads
+        # them on its own dealing scale. When the two are a power of ten apart
+        # the feed quoted this market in points and the buffer was not brought
+        # back to the dealing scale (see ``IGStreamingClient.set_reference_prices``):
+        # the stop would rest 100 or 10 000 times too far and IG bounces the
+        # order (``ATTACHED_ORDER_LEVEL_ERROR``, every ``.CFD.IP`` pair from
+        # 2026-11-06). Refuse here, with the reason, rather than send it.
+        scale_gap = stream_price_divisor(
+            levels.bid, _to_float(snapshot.get("bid"), default=0.0)
+        )
+        if scale_gap != 1.0:
+            logger.warning(
+                "Not opening %s: the buffer quotes %.5f, IG %.5f (x%g) — the "
+                "candles are not on the dealing scale",
+                epic,
+                levels.bid,
+                _to_float(snapshot.get("bid"), default=0.0),
+                scale_gap,
             )
             return None
 
@@ -944,6 +980,17 @@ class TradingService:
             )
         else:
             euro_risk = quantity * stop_price_distance
+
+        if max_euro_risk is not None and euro_risk > max_euro_risk:
+            logger.warning(
+                "Not opening %s: %d x the minimum size would risk %.0f€, above "
+                "the %.0f€ ceiling of this entry",
+                epic,
+                max(int(quantity_multiplier), 1),
+                euro_risk,
+                max_euro_risk,
+            )
+            return None
 
         # 5. Send order with an absolute stop level (avoids any point/price unit
         # conversion on the IG side); the marketable-LIMIT fallback prices
@@ -1643,22 +1690,11 @@ class TradingService:
             without issuing a second request.
         """
         self.reconciled_closed = []
+        self.sync_fetch_failed = False
         result = await self._db.execute(
             select(Position).where(Position.state == PositionState.OPEN)
         )
         db_positions = list(result.scalars().all())
-
-        # Every dealId the DB has *ever* recorded, in any state. Adoption is gated
-        # on this so a live IG position is never adopted twice: once a row exists
-        # for a dealId (OPEN, or already CLOSEd by reconciliation) it must never
-        # spawn a second "adopted" row. Without this guard a position whose
-        # provisional row failed to bind — or whose adopted row was reconciled to
-        # CLOSE — was re-adopted on the next 20s sync, piling up duplicate rows
-        # for one dealId (observed: 6 rows for a single DAX position).
-        known = await self._db.execute(
-            select(Position.deal_id).where(Position.deal_id.isnot(None))
-        )
-        known_deal_ids: set[str] = {row[0] for row in known.all()}
 
         # Always query IG — it is the source of truth for tied-up margin. We must
         # call even when the DB has no OPEN row, otherwise an untracked position
@@ -1671,12 +1707,43 @@ class TradingService:
                 label="sync open positions",
             )
         except Exception as exc:
-            logger.error(
-                "Position sync failed — could not fetch live positions: %s", exc
-            )
+            self.sync_fetch_failed = True
+            if is_network_error(exc):
+                # The queue already announced the outage; the next tick retries.
+                logger.debug("Position sync skipped — network unreachable")
+            else:
+                logger.error(
+                    "Position sync failed — could not fetch live positions: %s", exc
+                )
             return {}
 
         entries = data.get("positions", [])
+
+        # Every dealId and dealReference the DB has *ever* recorded, in any state.
+        # Adoption is gated on these so a live IG position is never adopted twice:
+        # once a row exists for a deal (OPEN, or already CLOSEd by reconciliation)
+        # it must never spawn a second "adopted" row. Without this guard a
+        # position whose provisional row failed to bind — or whose adopted row was
+        # reconciled to CLOSE — was re-adopted on the next 20s sync, piling up
+        # duplicate rows for one dealId (observed: 6 rows for a single DAX
+        # position).
+        # Read AFTER the awaited GET: the open path commits its provisional row
+        # (dealReference set, dealId still None) while that call is in flight, and
+        # a snapshot taken before it adopted the bot's own open as a twin row
+        # (observed: USDILS on 2026-11-17, counted twice in the day's P&L).
+        known = await self._db.execute(
+            select(Position.deal_id, Position.deal_reference).where(
+                Position.deal_id.isnot(None) | Position.deal_reference.isnot(None)
+            )
+        )
+        known_deal_ids: set[str] = set()
+        known_deal_refs: set[str] = set()
+        for known_id, known_ref in known.all():
+            if known_id:
+                known_deal_ids.add(known_id)
+            if known_ref:
+                known_deal_refs.add(known_ref)
+
         # An epic may carry several live positions (one per dealId), so index by
         # dealId for exact matching, by dealReference for binding provisional
         # rows whose dealId is not known yet (the order executed but /confirms
@@ -1820,8 +1887,18 @@ class TradingService:
         # tracked (claimed this run) or ever recorded (known_deal_ids), so a
         # position is adopted at most once across syncs.
         for entry in entries:
-            deal_id = entry.get("position", {}).get("dealId")
+            ig_position = entry.get("position", {})
+            deal_id = ig_position.get("dealId")
             if not deal_id or deal_id in claimed or deal_id in known_deal_ids:
+                continue
+            if ig_position.get("dealReference") in known_deal_refs:
+                # The bot's own open, whose row is not bound to its dealId yet
+                # (the /confirms round-trip is still running): not an orphan.
+                continue
+            if self._created_within(ig_position, RECONCILE_GRACE_SECONDS):
+                # Too fresh to call untracked: an order the bot has just sent
+                # may not have its provisional row committed yet. A genuinely
+                # external position is adopted once the window has passed.
                 continue
             adopted = await self._adopt_ig_position(entry)
             if adopted is not None:
@@ -2082,6 +2159,24 @@ class TradingService:
             position.epic,
         )
         return False
+
+    @staticmethod
+    def _created_within(ig_position: dict, seconds: float) -> bool:
+        """True when IG created this live position less than ``seconds`` ago.
+
+        Reads ``createdDateUTC`` (naive UTC). Unknown or unparsable means "not
+        recent": the adoption it gates must still happen for such an entry.
+        """
+        created = ig_position.get("createdDateUTC")
+        if not created:
+            return False
+        try:
+            opened_at = datetime.fromisoformat(created)
+        except (TypeError, ValueError):
+            return False
+        if opened_at.tzinfo is None:
+            opened_at = opened_at.replace(tzinfo=UTC)
+        return (datetime.now(UTC) - opened_at).total_seconds() < seconds
 
     def _opened_within(self, position: Position, seconds: float) -> bool:
         """Whether ``position`` was opened less than ``seconds`` ago (UTC).
@@ -2739,6 +2834,44 @@ class TradingService:
         )
         return True, "armed"
 
+    async def set_basket_target(self, threshold: float | None) -> tuple[bool, str]:
+        """Set (or clear) the manual book target of the open basket.
+
+        The dashboard OPEN tile lands here. ``threshold`` is the euro gain the
+        whole book (open legs plus the day's banked P&L) must clear for the
+        ``basket`` / ``basketlock`` close to take it, in place of the automatic
+        +1 ATR15 figure; a negative value caps the day's loss. ``None`` restores
+        the automatic target.
+
+        Written on every open position (``basket_target_euro``) so it survives a
+        restart and expires with the book: the next series opens fresh rows.
+        Nothing is sent to IG.
+
+        Returns:
+            ``(ok, message)`` — ``ok`` False when no position is open.
+        """
+        result = await self._db.execute(
+            select(Position).where(Position.state == PositionState.OPEN)
+        )
+        positions = list(result.scalars().all())
+        if not positions:
+            return False, "No open position"
+        value = None if threshold is None else Decimal(str(round(threshold, 3)))
+        for position in positions:
+            position.basket_target_euro = value
+        await self._db.commit()
+        if threshold is None:
+            logger.info(
+                "Basket target reset to automatic on %d position(s)", len(positions)
+            )
+            return True, "automatic"
+        logger.info(
+            "Basket target set by hand: close the book above %.2f€ (%d position(s))",
+            threshold,
+            len(positions),
+        )
+        return True, "manual"
+
     async def _maybe_close_on_euro_target(
         self,
         position: Position,
@@ -2817,19 +2950,44 @@ class TradingService:
                     priority=Priority.URGENT,
                     label=f"close {position.epic}: resolve deal_id",
                 )
-                for entry in positions_data.get("positions", []):
-                    if entry.get("market", {}).get("epic") == position.epic:
-                        deal_id = entry.get("position", {}).get("dealId")
-                        if deal_id:
-                            position.deal_id = deal_id
-                            await self._db.commit()
-                        break
-            except Exception as exc:
-                logger.warning(
-                    "Could not resolve dealId for %s from positions list: %s",
-                    position.epic,
-                    exc,
+                live_entries = positions_data.get("positions", [])
+                # The dealReference IG echoes on the live position identifies
+                # this very order; the epic is only the fallback for a row that
+                # never recorded one (an epic can carry several positions).
+                match = next(
+                    (
+                        entry
+                        for entry in live_entries
+                        if position.deal_reference
+                        and entry.get("position", {}).get("dealReference")
+                        == position.deal_reference
+                    ),
+                    None,
+                ) or next(
+                    (
+                        entry
+                        for entry in live_entries
+                        if entry.get("market", {}).get("epic") == position.epic
+                    ),
+                    None,
                 )
+                if match is not None:
+                    deal_id = match.get("position", {}).get("dealId")
+                    if deal_id:
+                        position.deal_id = deal_id
+                        await self._db.commit()
+            except Exception as exc:
+                # IG's list could not be read (no network on resume, quota):
+                # "unknown" is not "gone". Marking the row closed here left the
+                # real position open at the broker, to be adopted later as a
+                # stranger. Keep it OPEN — the next tick tries again.
+                logger.warning(
+                    "Close of %s postponed — could not resolve its dealId from "
+                    "the positions list: %s",
+                    position.epic,
+                    describe_error(exc),
+                )
+                return False
 
         if not deal_id:
             logger.warning(

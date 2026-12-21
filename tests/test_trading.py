@@ -1,6 +1,6 @@
 """Tests for the trading service."""
 
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock
 
@@ -670,6 +670,39 @@ class _StubProfile:
         return CloseDecision(action=ACTION_UPDATE_STOP, new_stop_level=stop)
 
 
+class TestBasketTarget:
+    """The OPEN tile's manual book target, written on every open leg."""
+
+    @staticmethod
+    def _service(positions: list[Position]):
+        svc, _client, db = _trailing_service()
+        result = MagicMock()
+        result.scalars.return_value.all.return_value = positions
+        db.execute = AsyncMock(return_value=result)
+        return svc, db
+
+    async def test_sets_every_open_leg(self):
+        legs = [Position(epic="A"), Position(epic="B")]
+        svc, db = self._service(legs)
+        ok, message = await svc.set_basket_target(10.0)
+        assert (ok, message) == (True, "manual")
+        assert [float(p.basket_target_euro) for p in legs] == [10.0, 10.0]
+        db.commit.assert_awaited()
+
+    async def test_none_restores_the_automatic_target(self):
+        legs = [Position(epic="A", basket_target_euro=Decimal("10"))]
+        svc, _db = self._service(legs)
+        ok, message = await svc.set_basket_target(None)
+        assert (ok, message) == (True, "automatic")
+        assert legs[0].basket_target_euro is None
+
+    async def test_refused_without_open_position(self):
+        svc, db = self._service([])
+        ok, _message = await svc.set_basket_target(10.0)
+        assert ok is False
+        db.commit.assert_not_awaited()
+
+
 class TestArmedEuroTarget:
     """The chart's queued close: "exit as soon as the P&L clears X €"."""
 
@@ -1171,6 +1204,53 @@ def _accepted_confirm() -> dict:
     }
 
 
+class TestCloseWithoutDealId:
+    """Closing a row whose dealId never bound: resolve it from IG's live list."""
+
+    async def test_failed_lookup_keeps_the_position_open(self):
+        # No network on resume: "unknown" is not "gone". The row used to be
+        # marked CLOSE not_found_in_ig while the position stayed open at IG.
+        svc, client, db = _trailing_service()
+        position = _close_pos(deal_id=None, deal_reference="REF1")
+        client.get = AsyncMock(side_effect=httpx.ConnectError("no route"))
+
+        result = await svc._close_position(position, 100.0, "basket_win")
+
+        assert result is False
+        assert position.state == PositionState.OPEN
+        assert position.reason_close is None
+        client.delete.assert_not_awaited()
+
+    async def test_resolves_by_deal_reference_before_the_epic(self):
+        # Two live positions on the epic: the row's own order is the one whose
+        # dealReference it holds, not the first entry of the list.
+        svc, client, db = _trailing_service()
+        position = _close_pos(deal_id=None, deal_reference="REF-MINE")
+        other = _ig_entry(deal_id="OTHER", epic=position.epic)
+        mine = _ig_entry(deal_id="MINE", epic=position.epic)
+        mine["position"]["dealReference"] = "REF-MINE"
+        client.get = AsyncMock(
+            side_effect=[{"positions": [other, mine]}, _accepted_confirm()]
+        )
+        client.delete = AsyncMock(return_value={"dealReference": "CLOSE1"})
+
+        result = await svc._close_position(position, 100.0, "stop")
+
+        assert result is True
+        assert position.deal_id == "MINE"
+        assert client.delete.await_args.args[1]["dealId"] == "MINE"
+
+    async def test_absent_from_a_successful_list_is_still_a_phantom(self):
+        svc, client, db = _trailing_service()
+        position = _close_pos(deal_id=None)
+        client.get = AsyncMock(return_value={"positions": []})
+
+        result = await svc._close_position(position, 100.0, "stop")
+
+        assert result is True
+        assert position.reason_close == "not_found_in_ig"
+
+
 class TestCloseMarketOrderFallback:
     """Mirror of the open path: an epic that rejects orderType=MARKET
     (``market-orders.not-supported-for-epic``, typically forwards) must close via
@@ -1315,6 +1395,63 @@ class TestOpenPosition:
         assert float(pos.level_stop) > 0
         # size is the distance expressed in IG points (0.0045 * 10000).
         assert pos.size == 45
+
+    async def test_refuses_an_order_priced_on_another_scale_than_the_broker(self):
+        # 2026-11-06 → 11-20: the feed quoted the pair in points (12 100.0) while
+        # IG deals it at 1.21000; the stop went out 10 000 times too far and IG
+        # bounced every order. Refused here instead, before any order is sent.
+        svc, client, db = _open_service()
+        signal = _open_signal(bid=12100.0, level_security=12055.0)
+        market = _open_market()
+        market["snapshot"]["bid"] = 1.21000
+        client.get.side_effect = [market]
+        client.post = AsyncMock()
+
+        assert await svc.open_position(signal) is None
+        client.post.assert_not_awaited()
+
+    async def test_opens_when_the_buffer_and_the_broker_agree(self):
+        svc, client, db = _open_service()
+        signal = _open_signal(bid=1.21000, level_security=1.20550)
+        market = _open_market()
+        market["snapshot"]["bid"] = 1.21012  # the price drifted a little: same scale
+        client.get.side_effect = [
+            market,
+            {"dealStatus": "ACCEPTED", "dealId": "DEALX", "level": 1.21000},
+        ]
+        client.post = AsyncMock(return_value={"dealReference": "REF1"})
+
+        assert await svc.open_position(signal) is not None
+
+    async def test_the_multiplier_scales_quantity_and_risk(self):
+        svc, client, db = _open_service()
+        signal = _open_signal(bid=1.21000, level_security=1.20550)
+        confirm = {"dealStatus": "ACCEPTED", "dealId": "DEALX", "level": 1.21000}
+        client.get.side_effect = [_open_market(), confirm, _open_market(), confirm]
+        client.post = AsyncMock(return_value={"dealReference": "REF1"})
+
+        one = await svc.open_position(signal)
+        six = await svc.open_position(signal, quantity_multiplier=6)
+
+        assert (one.quantity, six.quantity) == (1, 6)
+        assert client.post.await_args.args[1]["size"] == "6"
+        assert float(six.euro_per_point) == pytest.approx(6 * float(one.euro_per_point))
+
+    async def test_an_order_above_the_entry_ceiling_is_not_sent(self):
+        svc, client, db = _open_service()
+        signal = _open_signal(bid=1.21000, level_security=1.20550)
+        confirm = {"dealStatus": "ACCEPTED", "dealId": "DEALX", "level": 1.21000}
+        client.get.side_effect = [_open_market(), confirm, _open_market()]
+        client.post = AsyncMock(return_value={"dealReference": "REF1"})
+        risk = float((await svc.open_position(signal)).euro_stop)
+        client.post.reset_mock()
+
+        refused = await svc.open_position(
+            signal, quantity_multiplier=6, max_euro_risk=3 * risk
+        )
+
+        assert refused is None
+        client.post.assert_not_awaited()
 
     async def test_sell_places_stop_above_entry_and_fills_at_bid(self):
         # A manual SELL mirrors the long: the stop sits ABOVE the entry, the
@@ -1880,6 +2017,47 @@ def _sync_service(db_open: list[Position]):
     return svc, client, db
 
 
+class TestSyncFetchFailure:
+    """A sync that could not read IG's list reports it instead of an empty book."""
+
+    async def test_network_outage_is_flagged_without_an_error_log(self, caplog):
+        tracked = _close_pos(deal_id="D1")
+        svc, client, db = _sync_service(db_open=[tracked])
+        client.get = AsyncMock(side_effect=httpx.ConnectError("no route"))
+
+        with caplog.at_level("DEBUG", logger="src.execution.trading"):
+            live = await svc.sync_open_positions()
+
+        assert live == {}
+        assert svc.sync_fetch_failed is True
+        # Unknown is not "gone": the tracked row is neither closed nor committed.
+        assert svc.reconciled_closed == []
+        assert tracked.state == PositionState.OPEN
+        db.commit.assert_not_awaited()
+        assert [r for r in caplog.records if r.levelname == "ERROR"] == []
+
+    async def test_api_failure_is_flagged_and_logged_as_an_error(self, caplog):
+        svc, client, db = _sync_service(db_open=[])
+        client.get = AsyncMock(side_effect=_ig_error(500, "server.error"))
+
+        with caplog.at_level("ERROR", logger="src.execution.trading"):
+            await svc.sync_open_positions()
+
+        assert svc.sync_fetch_failed is True
+        assert "Position sync failed" in caplog.text
+
+    async def test_flag_is_cleared_by_the_next_successful_sync(self):
+        svc, client, db = _sync_service(db_open=[])
+        client.get = AsyncMock(
+            side_effect=[httpx.ConnectError("no route"), {"positions": []}]
+        )
+
+        await svc.sync_open_positions()
+        await svc.sync_open_positions()
+
+        assert svc.sync_fetch_failed is False
+
+
 class TestSyncAdoption:
     """sync_open_positions reconciles BOTH directions: it adopts live IG
     positions the DB doesn't track and binds provisional rows to their dealId."""
@@ -1921,7 +2099,8 @@ class TestSyncAdoption:
         open_result = MagicMock()
         open_result.scalars.return_value.all.return_value = []  # no OPEN rows
         known_result = MagicMock()
-        known_result.all.return_value = [("D1",)]  # D1 already known (any state)
+        # D1 already known (any state)
+        known_result.all.return_value = [("D1", "REF-D1")]
         db.execute = AsyncMock(side_effect=[open_result, known_result])
         svc = TradingService(client=client, db_session=db, config=TradeConfig())
         entry = _ig_entry(deal_id="D1", epic="IX.D.StoxxBank.FNI3.IP")
@@ -1943,6 +2122,67 @@ class TestSyncAdoption:
         db.add.assert_called_once()
         adopted = db.add.call_args.args[0]
         assert adopted.direction == "SELL"
+
+    async def test_does_not_adopt_the_bots_own_unbound_open(self):
+        """The open path committed its provisional row (dealReference, no dealId
+        yet) while GET /positions was in flight: the live position carrying that
+        reference is the bot's own open, never an orphan to adopt as a twin row
+        (observed: USDILS on 2026-11-17, counted twice in the day's P&L)."""
+        client = AsyncMock()
+        db = AsyncMock()
+        db.add = MagicMock()
+        open_result = MagicMock()
+        open_result.scalars.return_value.all.return_value = []  # read before the GET
+        known_result = MagicMock()
+        known_result.all.return_value = [(None, "REF-D7")]  # committed meanwhile
+        db.execute = AsyncMock(side_effect=[open_result, known_result])
+        svc = TradingService(client=client, db_session=db, config=TradeConfig())
+        entry = _ig_entry(deal_id="D7", epic="CS.D.USDILS.MINI.IP")
+        client.get = AsyncMock(return_value={"positions": [entry]})
+
+        await svc.sync_open_positions()
+
+        db.add.assert_not_called()
+
+    async def test_known_deals_are_read_after_the_positions_call(self):
+        """The known-deal snapshot must postdate GET /positions, or a row
+        committed during that call is invisible to the adoption guard."""
+        svc, client, db = _sync_service(db_open=[])
+        order: list[str] = []
+
+        async def fake_get(*args, **kwargs):
+            order.append("get")
+            return {"positions": []}
+
+        async def fake_execute(*args, **kwargs):
+            order.append("execute")
+            result = MagicMock()
+            result.scalars.return_value.all.return_value = []
+            result.all.return_value = []
+            return result
+
+        client.get = fake_get
+        db.execute = fake_execute
+
+        await svc.sync_open_positions()
+
+        assert order == ["execute", "get", "execute"]
+
+    async def test_does_not_adopt_a_position_created_seconds_ago(self):
+        """An order the bot has just sent may not have its row committed yet:
+        a live position younger than the grace window waits for a later sync."""
+        svc, client, db = _sync_service(db_open=[])
+        entry = _ig_entry(deal_id="D8", epic="CS.D.EURUSD.CEF.IP")
+        entry["position"]["createdDateUTC"] = (
+            (datetime.now(UTC) - timedelta(seconds=5))
+            .replace(tzinfo=None)
+            .isoformat(timespec="seconds")
+        )
+        client.get = AsyncMock(return_value={"positions": [entry]})
+
+        await svc.sync_open_positions()
+
+        db.add.assert_not_called()
 
     async def test_does_not_adopt_unknown_direction(self):
         svc, client, db = _sync_service(db_open=[])

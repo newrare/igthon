@@ -24,6 +24,7 @@ from src.web.routes.dashboard.shell import _render_dashboard
 from src.web.routes.dashboard.state import (
     _PARIS,
     _gather_dashboard_state,
+    _market_close_view,
     _spread_map,
     _to_float_or_none,
     force_account_balance_refresh,
@@ -764,6 +765,13 @@ async def api_chart(request: Request, epic: str) -> JSONResponse:
             # Market shape (regime + per-horizon trend directions) drawn at the
             # top of the chart, so the curve is read with its context.
             "shape": _chart_shape(request.app.state.buffer.get(epic)),
+            # Next close of this market, learned from its candle history (None
+            # when unknown): the last moment a position can still be managed.
+            "marketClose": _market_close_view(
+                getattr(request.app.state, "scheduler", None),
+                request.app.state.buffer,
+                epic,
+            ),
         }
     )
 
@@ -1093,6 +1101,17 @@ async def open_position_manual(request: Request, epic: str) -> JSONResponse:
             # used this epic today (concurrent duplicates are still blocked).
             # ``manual=True`` also bypasses the auto-open switch: closing the day
             # stops the *bot* from opening, it never disables these buttons.
+            # Answering a notify-mode signal deals the size the bot would have
+            # dealt (1 when there is none, or the strategy sizes at the minimum)
+            # under the order-time risk ceiling the automatic path applies to
+            # it: in notify mode this is the only place the multiplied size
+            # meets a real quote. A plain manual open (x1) is never capped.
+            multiplier = scheduler.signals.pending_size(epic, direction)
+            max_euro_risk = (
+                getattr(scheduler.strategy, "max_position_risk_eur", None)
+                if multiplier > 1
+                else None
+            )
             position, reason = await scheduler.open_epic_guarded(
                 trading,
                 intent,
@@ -1100,6 +1119,8 @@ async def open_position_manual(request: Request, epic: str) -> JSONResponse:
                 allow_short=(direction == "SELL"),
                 allow_reopen=True,
                 manual=True,
+                quantity_multiplier=multiplier,
+                max_euro_risk=max_euro_risk,
             )
             if reason:
                 return JSONResponse({"error": reason}, status_code=400)
@@ -1282,6 +1303,46 @@ async def set_stop_manual(request: Request, position_id: int) -> JSONResponse:
                 "detail": message,
             }
         )
+
+
+@router.post("/api/basket/target")
+async def set_basket_target_manual(request: Request) -> JSONResponse:
+    """Set the euro target the whole basket must clear to be closed.
+
+    Body: ``{"euro": <target>}`` — replaces the automatic +1 ATR15 book target of
+    the ``basket`` / ``basketlock`` close on every open position (``10`` to take
+    +10 €, ``-50`` to cap the day at -50 €). ``{"euro": null}`` restores the
+    automatic target. Nothing is sent to IG.
+    """
+    session_factory = getattr(request.app.state, "session_factory", None)
+    api_queue = getattr(request.app.state, "api_queue", None)
+    settings = request.app.state.settings
+    if not session_factory:
+        return JSONResponse({"error": "Trading not available"}, status_code=503)
+
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    raw = body.get("euro", "missing") if isinstance(body, dict) else "missing"
+    if raw == "missing":
+        return JSONResponse({"error": "Missing 'euro'"}, status_code=400)
+    threshold = None if raw is None else _to_float_or_none(raw)
+    if raw is not None and threshold is None:
+        return JSONResponse({"error": "Invalid 'euro'"}, status_code=400)
+
+    async with session_factory() as session:
+        trading = TradingService(
+            api_queue, session, TradeConfig.from_settings(settings)
+        )
+        try:
+            ok, message = await trading.set_basket_target(threshold)
+        except Exception as exc:
+            logger.error("Setting basket target failed: %s", exc)
+            return JSONResponse({"error": str(exc)}, status_code=500)
+        if not ok:
+            return JSONResponse({"error": message}, status_code=400)
+    return JSONResponse({"status": message, "euro": threshold})
 
 
 @router.post("/api/positions/euro-target/{position_id}")

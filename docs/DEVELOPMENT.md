@@ -53,6 +53,7 @@ make help        # list every target, grouped, with the active WEB_PORT
 |              | `crawl-status`   | the crawl progress (no IG session, no API call)      |
 |              | `trace`          | `python -m src.scripts.trace_activity`               |
 |              | `adopt`          | `python -m src.scripts.adopt_orphans`                |
+|              | `rescale`        | `python -m src.scripts.rescale_candles`              |
 |              | `inspect EPIC=…` | `python -m src.scripts.inspect_market <epic>`        |
 |              | `dump-euro`      | `python -m src.scripts.dump_euro_per_point`          |
 | Research     | `baseline`       | `python -m src.scripts.random_baseline`              |
@@ -95,8 +96,9 @@ cp .env.example .env
 alembic upgrade head
 ```
 
-Then edit `.env` — fill in `IG_API_KEY`, `IG_USERNAME`, `IG_PASSWORD`,
-`IG_ACCOUNT_ID` (see [CONFIGURATION.md](CONFIGURATION.md) for every setting).
+Then edit `.env` — set `IG_ENV` (`demo` / `live`) and fill in the matching
+`IG_DEMO_*` / `IG_LIVE_*` credentials (see [CONFIGURATION.md](CONFIGURATION.md)
+for every setting).
 
 ______________________________________________________________________
 
@@ -108,6 +110,7 @@ one-off tasks. Each has a `make` shortcut.
 ```bash
 make trace ARGS="--days 3"          # python -m src.scripts.trace_activity
 make adopt                          # python -m src.scripts.adopt_orphans
+make rescale ARGS="--apply"         # python -m src.scripts.rescale_candles --apply
 make inspect EPIC=CC.D.LCC.UNC.IP   # python -m src.scripts.inspect_market
 make crawl                          # python -m src.scripts.crawl_catalog
 make crawl-status                   # crawl progress, no IG session
@@ -145,7 +148,8 @@ make restart
 ```
 
 `make run` wraps `python -m src.main --web` and, on macOS, prefixes it with
-`caffeinate -i -s` so the machine does not sleep mid-session.
+`caffeinate -i -s` so the machine does not sleep on its own mid-session. Closing
+the lid still suspends it — see [USE.md](USE.md) for `pmset disablesleep`.
 
 Whether a validated intent is actually sent to the broker is `OPEN_MODE` in
 `.env`: `auto` places the order, `notify` records it as a signal for the

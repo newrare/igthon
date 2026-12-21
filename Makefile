@@ -44,7 +44,7 @@ help: ## Show this help
 
 .PHONY: setup
 setup: venv install env migrate ## Full first-time setup (venv, deps, .env, database)
-	@echo "Setup complete — edit .env (IG_API_KEY, IG_USERNAME, IG_PASSWORD, IG_ACCOUNT_ID) then: make run"
+	@echo "Setup complete — edit .env (IG_ENV + IG_DEMO_* / IG_LIVE_* credentials) then: make run"
 
 .PHONY: venv
 venv: ## Create the virtual environment in .venv/
@@ -200,6 +200,10 @@ trace: ## Trace the IG activity trail — make trace ARGS="--days 3 --epic CS.D.
 .PHONY: adopt
 adopt: ## Adopt the live IG positions the database is not tracking
 	$(PYTHON) -m src.scripts.adopt_orphans
+
+.PHONY: rescale
+rescale: ## Bring stored candles back to the dealing scale — make rescale ARGS="--apply"
+	$(PYTHON) -m src.scripts.rescale_candles $(ARGS)
 
 .PHONY: inspect
 inspect: ## Inspect an epic's pricing — make inspect EPIC=CC.D.LCC.UNC.IP

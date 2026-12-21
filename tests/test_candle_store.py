@@ -222,3 +222,119 @@ class TestExportToArchive:
         store = CandleStore(session_factory, dump_dir=tmp_path, retention_days=7)
         written, paths = await store.export_to_archive()
         assert written == 0 and paths == []
+
+
+class TestMidNear:
+    """The reference price of ``basketguard``'s five-day trend."""
+
+    _TOLERANCE = timedelta(minutes=30)
+
+    async def test_reads_the_last_candle_before_the_instant(
+        self, session_factory, tmp_path
+    ):
+        store = CandleStore(session_factory, dump_dir=tmp_path)
+        base = datetime.now(UTC).replace(second=0, microsecond=0) - timedelta(hours=2)
+        await store.save(
+            "EPIC.A",
+            [_candle(base + timedelta(minutes=i), bid=100.0 + i) for i in range(5)],
+        )
+
+        mid = await store.mid_near(
+            "EPIC.A", base + timedelta(minutes=2, seconds=30), self._TOLERANCE
+        )
+
+        # Candle of minute 2: bid 102, offer 103.8.
+        assert mid == pytest.approx(102.9)
+
+    async def test_a_candle_older_than_the_tolerance_does_not_count(
+        self, session_factory, tmp_path
+    ):
+        store = CandleStore(session_factory, dump_dir=tmp_path)
+        base = datetime.now(UTC).replace(second=0, microsecond=0) - timedelta(hours=3)
+        await store.save("EPIC.A", [_candle(base)])
+
+        assert (
+            await store.mid_near(
+                "EPIC.A", base + timedelta(minutes=31), self._TOLERANCE
+            )
+            is None
+        )
+        assert await store.mid_near("EPIC.B", base, self._TOLERANCE) is None
+
+    async def test_falls_back_on_the_weekly_archive_once_purged(
+        self, session_factory, tmp_path
+    ):
+        store = CandleStore(session_factory, dump_dir=tmp_path, retention_days=7)
+        old = datetime.now(UTC).replace(second=0, microsecond=0) - timedelta(days=8)
+        await store.save(
+            "EPIC.A",
+            [_candle(old + timedelta(minutes=i), bid=50.0 + i) for i in range(3)],
+        )
+        await store.save("EPIC.B", [_candle(old, bid=10.0)])
+        await store.dump_and_purge()
+        assert await store.fetch("EPIC.A") == []
+
+        mid = await store.mid_near(
+            "EPIC.A", old + timedelta(minutes=1), self._TOLERANCE
+        )
+
+        # Candle of minute 1 (bid 51, offer 52.8), not EPIC.B's and not minute 2.
+        assert mid == pytest.approx(51.9)
+
+    async def test_a_failing_read_is_an_unknown_price(self, tmp_path):
+        def _broken():
+            raise RuntimeError("database is locked")
+
+        store = CandleStore(_broken, dump_dir=tmp_path)
+
+        assert (
+            await store.mid_near("EPIC.A", datetime.now(UTC), self._TOLERANCE) is None
+        )
+
+
+class TestCandleMinutes:
+    """``candle_minutes`` merges the live table with the recent week archives."""
+
+    async def test_merges_the_table_and_the_archives(self, session_factory, tmp_path):
+        from src.feed.candle_store import iso_week_label
+
+        store = CandleStore(session_factory, dump_dir=tmp_path)
+        now = datetime.now(UTC).replace(second=0, microsecond=0)
+        await store.save("EPIC.A", [_candle(now - timedelta(minutes=2))])
+        archived = now - timedelta(days=1)
+        (tmp_path / f"candles_{iso_week_label(archived)}.csv").write_text(
+            "epic,timestamp,bid_open\n" f"EPIC.A,{archived.isoformat()},1.0\n"
+            # A naive timestamp is read as UTC; a broken line is skipped.
+            f"EPIC.B,{archived.replace(tzinfo=None).isoformat()},1.0\n"
+            "EPIC.B,not-a-date,1.0\n"
+            "garbage\n",
+            encoding="utf-8",
+        )
+
+        minutes = await store.candle_minutes()
+
+        def minute(moment: datetime) -> int:
+            return int(moment.timestamp()) // 60
+
+        assert minutes == {
+            "EPIC.A": {minute(now - timedelta(minutes=2)), minute(archived)},
+            "EPIC.B": {minute(archived)},
+        }
+
+    async def test_archives_older_than_the_window_are_ignored(
+        self, session_factory, tmp_path
+    ):
+        from src.feed.candle_store import iso_week_label
+
+        store = CandleStore(session_factory, dump_dir=tmp_path)
+        old = datetime.now(UTC) - timedelta(weeks=10)
+        (tmp_path / f"candles_{iso_week_label(old)}.csv").write_text(
+            f"epic,timestamp\nEPIC.A,{old.isoformat()},\n", encoding="utf-8"
+        )
+
+        assert await store.candle_minutes(archive_weeks=5) == {}
+
+    async def test_no_archive_directory_is_fine(self, session_factory, tmp_path):
+        store = CandleStore(session_factory, dump_dir=tmp_path / "missing")
+
+        assert await store.candle_minutes() == {}

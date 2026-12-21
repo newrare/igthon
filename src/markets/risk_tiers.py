@@ -57,6 +57,10 @@ floor of what an epic can cost, and it is the same number the Epic List page
 shows in its risk column. It is a per-market property (contract size, price,
 stop rule), which is exactly what a *universe* filter needs: it must be
 computable before any position or curve exists.
+
+A tier bounds what a market costs at the *minimum* deal size. An entry that
+multiplies its quantity (``open_basket`` brings every leg to the same euro risk)
+carries its own ceiling instead: ``EntryStrategy.max_position_risk_eur``.
 """
 
 from __future__ import annotations

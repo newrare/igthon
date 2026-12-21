@@ -13,8 +13,10 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 from apscheduler.triggers.cron import CronTrigger
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from src.core.scheduler import (
@@ -33,6 +35,7 @@ from src.entry.open_saferanking import OpenSafeRanking
 from src.entry.open_steady import OpenSteady
 from src.execution.trading import TradeConfig
 from src.exit.zones import GroupPlanReport, MemberValuation
+from src.exit.zones.base import DayBook
 from src.feed.price_buffer import Candle, EpicBuffer, PriceBuffer
 from src.markets.market_scanner import MarketInfo
 from src.models.database import Base
@@ -124,7 +127,7 @@ class TestOpenEpicGuarded:
             ):
                 return False, "Epic IX.D.DAX.IFMM.IP already open"
 
-            async def open_from_intent(self, intent, buf):
+            async def open_from_intent(self, intent, buf, **kwargs):
                 nonlocal opened
                 opened = True
                 return object()
@@ -151,7 +154,7 @@ class TestOpenEpicGuarded:
             ):
                 return True, "ok"
 
-            async def open_from_intent(self, intent, buf):
+            async def open_from_intent(self, intent, buf, **kwargs):
                 return sentinel
 
         intent = SimpleNamespace(epic="E", direction="BUY")
@@ -178,7 +181,7 @@ class TestOpenEpicGuarded:
                 seen.append(buf)
                 return True, "ok"
 
-            async def open_from_intent(self, intent, buf):
+            async def open_from_intent(self, intent, buf, **kwargs):
                 return object()
 
         buf = object()
@@ -200,7 +203,7 @@ class TestOpenEpicGuarded:
                 seen.append((price_buffer, list(kwargs.get("pending", ()))))
                 return True, "ok"
 
-            async def open_from_intent(self, intent, buf):
+            async def open_from_intent(self, intent, buf, **kwargs):
                 return object()
 
         intent = SimpleNamespace(epic="LCC", direction="SELL")
@@ -230,7 +233,7 @@ class TestOpenEpicGuarded:
                 order.append(("gate", self.tag))
                 return True, "ok"
 
-            async def open_from_intent(self, intent, buf):
+            async def open_from_intent(self, intent, buf, **kwargs):
                 order.append(("open-start", self.tag))
                 if self.tag == "A":
                     await release.wait()  # hold the lock until released
@@ -281,7 +284,7 @@ class TestNotifyMode:
         ):
             return self.allowed, "ok" if self.allowed else "Epic already open"
 
-        async def open_from_intent(self, intent, buf):
+        async def open_from_intent(self, intent, buf, **kwargs):
             self.ordered = True
             return object()
 
@@ -571,7 +574,7 @@ class TestAutoOpenSwitch:
                 gate_ran = True
                 return True, "ok"
 
-            async def open_from_intent(self, intent, buf):
+            async def open_from_intent(self, intent, buf, **kwargs):
                 raise AssertionError("must not open while auto-open is blocked")
 
         intent = SimpleNamespace(epic="E", direction="BUY")
@@ -589,7 +592,7 @@ class TestAutoOpenSwitch:
             async def can_open_intent(self, intent, **kwargs):
                 raise AssertionError("must not reach the gate")
 
-            async def open_from_intent(self, intent, buf):
+            async def open_from_intent(self, intent, buf, **kwargs):
                 raise AssertionError("must not open")
 
         intent = SimpleNamespace(epic="E", direction="SELL")
@@ -617,7 +620,7 @@ class TestAutoOpenSwitch:
             ):
                 return True, "ok"
 
-            async def open_from_intent(self, intent, buf):
+            async def open_from_intent(self, intent, buf, **kwargs):
                 return sentinel
 
         intent = SimpleNamespace(epic="E", direction="BUY")
@@ -1131,7 +1134,7 @@ class TestWalletBoundedRollingSelect:
         # Stub the guarded open so nothing touches IG; record what was opened.
         opened: list[str] = []
 
-        async def _open(trading, intent, buf, *, allow_short=False):
+        async def _open(trading, intent, buf, *, allow_short=False, **kwargs):
             # ``allow_short`` mirrors the real signature: the selector
             # forwards the strategy's ``emits_shorts`` flag down to the gate.
             assert allow_short == intent_strategy_emits_shorts(scheduler)
@@ -1298,7 +1301,7 @@ class TestOpenAllIncreaseSelection:
 
         opened: list[str] = []
 
-        async def _open(trading, intent, buf, *, allow_short=False):
+        async def _open(trading, intent, buf, *, allow_short=False, **kwargs):
             # ``allow_short`` mirrors the real signature: the selector
             # forwards the strategy's ``emits_shorts`` flag down to the gate.
             assert allow_short == intent_strategy_emits_shorts(scheduler)
@@ -1540,6 +1543,127 @@ class TestStreamingHealthCheck:
         scheduler = _make_scheduler(session_factory)  # streaming=None
         await scheduler._streaming_health_check()  # must not raise
 
+    async def test_reports_a_host_suspend(self, session_factory, caplog):
+        scheduler = _make_scheduler(session_factory)
+        scheduler._suspend_watch = MagicMock(check=MagicMock(return_value=234.0))
+
+        with caplog.at_level("WARNING", logger="src.core.scheduler"):
+            await scheduler._streaming_health_check()
+
+        assert "Host was suspended for 3m54s" in caplog.text
+
+    async def test_silent_when_the_host_did_not_sleep(self, session_factory, caplog):
+        scheduler = _make_scheduler(session_factory)
+        scheduler._suspend_watch = MagicMock(check=MagicMock(return_value=0.0))
+
+        with caplog.at_level("WARNING", logger="src.core.scheduler"):
+            await scheduler._streaming_health_check()
+
+        assert "suspended" not in caplog.text
+
+
+class TestCatchUpAfterSuspend:
+    """Fixed-time slots swallowed by a host suspend are replayed once online."""
+
+    @staticmethod
+    def _scheduler(session_factory, *, connected: bool, frozen: float):
+        streaming = MagicMock()
+        streaming.is_connected = connected
+        streaming.subscribed_epics = []
+        streaming.ensure_connected = AsyncMock()
+        scheduler = _streaming_scheduler(session_factory, streaming)
+        scheduler._suspend_watch = MagicMock(check=MagicMock(return_value=frozen))
+        scheduler.run_catch_up = AsyncMock()
+        return scheduler
+
+    async def test_replays_once_the_feed_is_back(self, session_factory):
+        scheduler = self._scheduler(session_factory, connected=True, frozen=900.0)
+
+        await scheduler._streaming_health_check()
+        await scheduler._catch_up_task
+
+        scheduler.run_catch_up.assert_awaited_once()
+
+    async def test_waits_while_the_network_is_down(self, session_factory):
+        # A DarkWake: the process thaws without DNS. Replaying now would only
+        # fail and the slot would stay lost.
+        scheduler = self._scheduler(session_factory, connected=False, frozen=900.0)
+
+        await scheduler._streaming_health_check()
+        scheduler.run_catch_up.assert_not_awaited()
+
+        # Next minute, the feed is back and nothing new was suspended.
+        scheduler._streaming.is_connected = True
+        scheduler._suspend_watch.check.return_value = 0.0
+        await scheduler._streaming_health_check()
+        await scheduler._catch_up_task
+
+        scheduler.run_catch_up.assert_awaited_once()
+
+    async def test_no_replay_without_a_suspend(self, session_factory):
+        scheduler = self._scheduler(session_factory, connected=True, frozen=0.0)
+
+        await scheduler._streaming_health_check()
+
+        scheduler.run_catch_up.assert_not_awaited()
+
+
+class TestEpicRefreshSingleFlight:
+    """Two discoveries at once tripped IG's allowance and blocked every call."""
+
+    async def test_second_refresh_is_not_started_while_one_runs(self, session_factory):
+        scheduler = _make_scheduler(session_factory)
+        release = asyncio.Event()
+        calls = 0
+
+        async def _discover():
+            nonlocal calls
+            calls += 1
+            await release.wait()
+            return []
+
+        scheduler._scanner.get_tradeable_epics = _discover
+
+        first = asyncio.create_task(scheduler._refresh_epic_list())
+        await asyncio.sleep(0)  # let it take the lock and start the discovery
+        await scheduler._refresh_epic_list()  # catch-up + startup job overlap
+        release.set()
+        await first
+
+        assert calls == 1
+
+
+class TestSyncTimestamp:
+    """The dashboard "as of" stamp only moves when IG's list was really read."""
+
+    @staticmethod
+    def _stub(monkeypatch, *, failed: bool) -> None:
+        trading_stub = MagicMock()
+        trading_stub.sync_open_positions = AsyncMock(return_value={})
+        trading_stub.sync_fetch_failed = failed
+        trading_stub.reconciled_closed = []
+        monkeypatch.setattr(
+            "src.core.scheduler.TradingService", lambda *a, **k: trading_stub
+        )
+
+    async def test_failed_fetch_keeps_the_previous_stamp(
+        self, session_factory, monkeypatch
+    ):
+        scheduler = _make_scheduler(session_factory)
+        self._stub(monkeypatch, failed=True)
+
+        await scheduler._sync_positions()
+
+        assert scheduler.positions_synced_at is None
+
+    async def test_successful_sync_stamps_now(self, session_factory, monkeypatch):
+        scheduler = _make_scheduler(session_factory)
+        self._stub(monkeypatch, failed=False)
+
+        await scheduler._sync_positions()
+
+        assert scheduler.positions_synced_at is not None
+
 
 def _market(epic: str, status: str = "TRADEABLE") -> SimpleNamespace:
     """A minimal MarketInfo stand-in for the scanner mocks."""
@@ -1548,6 +1672,7 @@ def _market(epic: str, status: str = "TRADEABLE") -> SimpleNamespace:
         instrument_type="CURRENCIES",
         spread_ratio=1.0,
         status=status,
+        bid=1.0,
     )
 
 
@@ -2004,7 +2129,7 @@ class TestTwoSidedRankerSelection:
         opened: list[tuple[str, str]] = []
         gate_calls: list[bool] = []
 
-        async def _open(trading, intent, buf, *, allow_short=False):
+        async def _open(trading, intent, buf, *, allow_short=False, **kwargs):
             opened.append((intent.epic, intent.direction))
             return (
                 Position(
@@ -2043,6 +2168,29 @@ class TestTwoSidedRankerSelection:
         assert opened == [("E0", "SELL"), ("E1", "BUY"), ("E2", "SELL"), ("E3", "BUY")]
         # ...and the long-only pre-open gate was lifted for every one of them.
         assert gate_calls == [True, True, True, True]
+
+    async def test_an_open_that_raises_moves_on_to_the_next_pick(
+        self, session_factory, monkeypatch
+    ):
+        # No network on the first pick's pre-order read: the pass used to abort
+        # there, and the one-series-per-day brake then froze a one-leg basket.
+        scheduler, opened, _ = self._scheduler(
+            session_factory, monkeypatch, emits_shorts=True
+        )
+        real_open = scheduler.open_epic_guarded.side_effect
+
+        async def _open(trading, intent, buf, **kwargs):
+            if intent.epic == "E0":
+                raise httpx.ConnectError("no route")
+            return await real_open(trading, intent, buf, **kwargs)
+
+        scheduler.open_epic_guarded = AsyncMock(side_effect=_open)
+
+        await scheduler._select_and_open()
+
+        assert [epic for epic, _ in opened] == ["E1", "E2", "E3"]
+        # Nothing was sent for E0, so it stays free for a later pass.
+        assert "E0" not in scheduler._broker_refused
 
     async def test_long_only_ranker_still_drops_sells(
         self, session_factory, monkeypatch
@@ -2624,6 +2772,7 @@ class TestRecoveryRevert:
 
         trading_stub = MagicMock()
         trading_stub.sync_open_positions = AsyncMock(return_value={})
+        trading_stub.sync_fetch_failed = False
         trading_stub.reconciled_closed = [closed]
         monkeypatch.setattr(
             "src.core.scheduler.TradingService", lambda *a, **k: trading_stub
@@ -2797,7 +2946,8 @@ class TestBasketGroupClose:
             scheduler._buffer.add_candle(epic, _candle(datetime.now(UTC)))
         profile = MagicMock()
         profile.is_group_aware = True
-        profile.group_member = MagicMock(side_effect=lambda p, bid, buf: p.id)
+        profile.wants_trend = MagicMock(return_value=False)
+        profile.group_member = MagicMock(side_effect=lambda p, bid, buf, **_kw: p.id)
         profile.explain_group = MagicMock(return_value=report)
         scheduler._close_profile_obj = profile
 
@@ -3032,7 +3182,7 @@ class TestCrossEpicFilter:
 
         opened: list[str] = []
 
-        async def _open(trading, intent, buf, *, allow_short=False):
+        async def _open(trading, intent, buf, *, allow_short=False, **kwargs):
             opened.append(intent.epic)
             return (
                 Position(
@@ -3119,7 +3269,8 @@ class TestGroupStopPrePass:
 
         profile = MagicMock()
         profile.is_group_aware = True
-        profile.group_member = MagicMock(side_effect=lambda p, bid, buf: p.id)
+        profile.wants_trend = MagicMock(return_value=False)
+        profile.group_member = MagicMock(side_effect=lambda p, bid, buf, **_kw: p.id)
         profile.explain_group = MagicMock(
             return_value=GroupPlanReport(
                 plan={1: 1.5, 2: 2.5},
@@ -3181,8 +3332,26 @@ class TestGroupStopPrePass:
         # tightening the group cannot afford. B is still managed normally.
         scheduler, profile, seen = self._scheduler(session_factory, monkeypatch)
         profile.group_member = MagicMock(
-            side_effect=lambda p, bid, buf: p.id if p.epic == "A" else None
+            side_effect=lambda p, bid, buf, **_kw: p.id if p.epic == "A" else None
         )
+        await self._add_positions(session_factory, ("A", "B"))
+
+        await scheduler._monitor_positions()
+
+        profile.explain_group.assert_not_called()
+        assert sorted(seen) == [("A", None), ("B", None)]
+
+    async def test_a_leg_priced_before_a_feed_gap_skips_the_whole_plan(
+        self, session_factory, monkeypatch
+    ):
+        # The host just resumed from a suspend: B's last candle predates the
+        # gap. Banking winners or parking stops on that price cannot be undone,
+        # so the group decides nothing until B prints again.
+        scheduler, profile, seen = self._scheduler(
+            session_factory, monkeypatch, epics=("A",)
+        )
+        stale = datetime.now(UTC) - timedelta(hours=1)
+        scheduler._buffer.add_candle("B", _candle(stale))
         await self._add_positions(session_factory, ("A", "B"))
 
         await scheduler._monitor_positions()
@@ -3266,6 +3435,43 @@ class TestDayBook:
         async with session_factory() as session:
             book = await scheduler._open_day_book(session)
         assert (book.realized_euro, book.flat_cut_euro) == (0.0, 0.0)
+
+
+class TestDayBookOfACarriedBasket:
+    """A basket carried overnight keeps the book of the day it was opened."""
+
+    @staticmethod
+    async def _book(session_factory, *, group_aware: bool) -> DayBook:
+        scheduler = _streaming_scheduler(session_factory, MagicMock())
+        profile = MagicMock()
+        profile.is_group_aware = group_aware
+        scheduler._close_profile_obj = profile
+        yesterday = date.today() - timedelta(days=1)
+        await TestDayBook._add(
+            session_factory,
+            [
+                # The leg the basket banked the day it opened.
+                (PositionState.CLOSE, yesterday, "40.00", "basket_bank"),
+                # The leg still running this morning.
+                (PositionState.OPEN, yesterday, "-12.00", None),
+            ],
+        )
+        async with session_factory() as session:
+            rows = await session.scalars(
+                select(Position).where(Position.state == PositionState.OPEN)
+            )
+            return await scheduler._open_day_book(session, rows.all())
+
+    async def test_group_profile_reads_the_legs_open_day(self, session_factory):
+        book = await self._book(session_factory, group_aware=True)
+
+        assert book.realized_euro == pytest.approx(40.0)
+        assert "basket_bank" in book.reasons
+
+    async def test_per_position_profile_keeps_the_calendar_day(self, session_factory):
+        book = await self._book(session_factory, group_aware=False)
+
+        assert book.realized_euro == pytest.approx(0.0)
 
 
 class TestDayBookConsumedInPass:
@@ -3732,3 +3938,546 @@ class TestMarketCatalogCrawl:
         await sched.trigger_crawl_market_catalog()
 
         assert (await self._job_run(session_factory)) is None
+
+
+class TestBasketLockLegs:
+    """The monitor hands each leg its own close or stop from a locked book."""
+
+    async def test_each_leg_gets_its_own_decision(self, session_factory, monkeypatch):
+        import src.core.scheduler as scheduler_module
+
+        report = TestBasketGroupClose._report(
+            armed=True,
+            total_euro=48.0,
+            close_only=False,
+            plan={2: 96.0},
+            close_plan={1: "basket_bank"},
+            floor_euro=31.5,
+            phase="bank",
+        )
+        scheduler, _profile, seen = TestBasketGroupClose()._scheduler(
+            session_factory, monkeypatch, report
+        )
+        await TestGroupStopPrePass._add_positions(session_factory, ("A", "B"))
+
+        await scheduler._monitor_positions()
+
+        # The winner closes with its own reason; the loser only gets a stop.
+        assert sorted(seen) == [("A", "basket_bank"), ("B", None)]
+        calls = scheduler_module.TradingService().manage_position.call_args_list
+        tightened = {c.args[0].epic: c.kwargs["group_tighten"] for c in calls}
+        assert tightened == {"A": None, "B": 96.0}
+        # The dashboard shows the floor of a locked book, not its live total.
+        assert scheduler.group_book.total_euro == 31.5
+        assert scheduler.signals.as_dicts() == []
+
+
+class TestBasketGuardLegs:
+    """The monitor reads the trend, hands it over and records each verdict."""
+
+    @staticmethod
+    def _guard_report(**fields) -> GroupPlanReport:
+        values = {
+            "total_euro": -12.0,
+            "close_only": False,
+            "phase": "guard",
+            "plan": {1: 1.05},
+            "close_plan": {2: "basket_guard"},
+            "guard_marks": {1: "stop", 2: "cut"},
+            "guard_stops": {1: 1.05},
+        }
+        values.update(fields)
+        return TestBasketGroupClose._report(**values)
+
+    async def test_the_verdicts_are_written_on_the_legs(
+        self, session_factory, monkeypatch
+    ):
+        scheduler, _profile, seen = TestBasketGroupClose()._scheduler(
+            session_factory, monkeypatch, self._guard_report()
+        )
+        await TestGroupStopPrePass._add_positions(session_factory, ("A", "B"))
+
+        await scheduler._monitor_positions()
+
+        async with session_factory() as session:
+            rows = (await session.scalars(select(Position).order_by(Position.id))).all()
+        assert [row.basket_guard for row in rows] == ["stop", "cut"]
+        # The stop level is frozen with its verdict; a cut carries none.
+        assert [row.basket_guard_stop for row in rows] == [Decimal("1.05000"), None]
+        # The cut leg closes with its own reason; the other only gets a stop.
+        assert sorted(seen) == [("A", None), ("B", "basket_guard")]
+
+    async def test_nothing_is_sent_on_a_verdict_that_could_not_be_recorded(
+        self, session_factory, monkeypatch
+    ):
+        scheduler, _profile, seen = TestBasketGroupClose()._scheduler(
+            session_factory, monkeypatch, self._guard_report()
+        )
+        scheduler._record_guard_marks = AsyncMock(return_value=False)
+        await TestGroupStopPrePass._add_positions(session_factory, ("A", "B"))
+
+        await scheduler._monitor_positions()
+
+        # No stop moved, no leg closed: the pass ended before managing them.
+        assert seen == []
+
+    async def test_a_failed_write_is_rolled_back(self, session_factory):
+        scheduler = _streaming_scheduler(session_factory, MagicMock())
+        session = MagicMock()
+        session.commit = AsyncMock(side_effect=RuntimeError("database is locked"))
+        session.rollback = AsyncMock()
+        leg = SimpleNamespace(id=1, epic="A", direction="BUY", euro=0, euro_min=0)
+
+        recorded = await scheduler._record_guard_marks(
+            session, self._guard_report(), [(leg, 1.0, None)], {}
+        )
+
+        assert recorded is False
+        session.rollback.assert_awaited_once()
+
+    async def test_a_leg_not_judged_keeps_no_verdict(
+        self, session_factory, monkeypatch
+    ):
+        scheduler, _profile, _seen = TestBasketGroupClose()._scheduler(
+            session_factory,
+            monkeypatch,
+            self._guard_report(guard_marks={}, close_plan={}),
+        )
+        await TestGroupStopPrePass._add_positions(session_factory, ("A", "B"))
+
+        await scheduler._monitor_positions()
+
+        async with session_factory() as session:
+            rows = (await session.scalars(select(Position))).all()
+        assert [row.basket_guard for row in rows] == [None, None]
+
+    async def test_the_trend_is_looked_up_for_the_legs_that_want_it(
+        self, session_factory, monkeypatch
+    ):
+        scheduler, profile, _seen = TestBasketGroupClose()._scheduler(
+            session_factory, monkeypatch, TestBasketGroupClose._report()
+        )
+        recent = datetime(2026, 12, 3, 9, 0, tzinfo=UTC)
+        earlier = datetime(2026, 11, 26, 9, 0, tzinfo=UTC)
+        profile.wants_trend = MagicMock(side_effect=lambda p, now: p.epic == "A")
+        day_before = earlier - timedelta(days=1)
+        profile.trend_lookup = MagicMock(
+            return_value=(recent, (earlier, day_before), timedelta(minutes=30))
+        )
+        profile.market_trend = MagicMock(side_effect=lambda a, b: (a - b) / b)
+        # Nothing was recorded a week ago: the day before stands in for it.
+        prices = {recent: 102.0, earlier: None, day_before: 100.0}
+        scheduler._candle_store.mid_near = AsyncMock(
+            side_effect=lambda epic, at, tol: prices[at]
+        )
+        await TestGroupStopPrePass._add_positions(session_factory, ("A", "B"))
+
+        await scheduler._monitor_positions()
+        await scheduler._monitor_positions()
+
+        trends = {
+            c.args[0].epic: c.kwargs["trend"]
+            for c in profile.group_member.call_args_list
+        }
+        assert trends == {"A": pytest.approx(0.02), "B": None}
+        # Three reads, once: the second pass is served from the day's cache.
+        assert scheduler._candle_store.mid_near.await_count == 3
+
+    async def test_a_trend_asked_before_todays_reference_is_not_remembered(
+        self, session_factory
+    ):
+        scheduler = _streaming_scheduler(session_factory, MagicMock())
+        now = datetime(2026, 12, 3, 6, 0, tzinfo=UTC)
+        recent = datetime(2026, 12, 3, 9, 0, tzinfo=UTC)
+        profile = MagicMock()
+        profile.trend_lookup = MagicMock(
+            return_value=(recent, (recent - timedelta(days=7),), timedelta(minutes=30))
+        )
+        scheduler._close_profile_obj = profile
+        scheduler._candle_store.mid_near = AsyncMock(return_value=None)
+
+        assert await scheduler._market_trend("A", now) is None
+        assert scheduler._trend_cache == {}
+        scheduler._candle_store.mid_near.assert_not_awaited()
+
+    async def test_no_trend_without_a_candle_store(self, session_factory):
+        scheduler = _streaming_scheduler(session_factory, MagicMock())
+        scheduler._candle_store = None
+        profile = MagicMock()
+        profile.trend_lookup = MagicMock(
+            return_value=(
+                datetime.now(UTC),
+                (datetime.now(UTC),),
+                timedelta(minutes=30),
+            )
+        )
+        scheduler._close_profile_obj = profile
+
+        assert await scheduler._market_trend("A", datetime.now(UTC)) is None
+
+
+class TestRollingSelectReadsThePresent:
+    """The rolling selector ranks live buffers only, and picks one at a time.
+
+    2026-11-19: the watched list was re-picked at 08:00 and the markets coming
+    back still held the candles of the previous morning, ending inside the
+    basket's 10:00-11:00 window — the basket was opened at 08:00 on yesterday's
+    prices. 2026-11-18: the broker refused the first market and the basket
+    stayed at two because the ranking had been cut to three beforehand.
+    """
+
+    _scheduler = TestCrossEpicFilter._scheduler
+
+    async def test_a_buffer_that_stopped_printing_is_not_ranked(
+        self, session_factory, monkeypatch
+    ):
+        scheduler, opened = self._scheduler(session_factory, monkeypatch)
+        stale = scheduler._buffer.get("E0")
+        shift = timedelta(minutes=30)
+        for candle in stale.candles:
+            candle.timestamp -= shift
+
+        await scheduler._select_and_open()
+
+        assert "E0" not in opened
+        assert opened[0] == "E1"
+
+    async def test_yesterdays_buffer_is_emptied(self, session_factory, monkeypatch):
+        scheduler, _ = self._scheduler(session_factory, monkeypatch)
+        for candle in scheduler._buffer.get("E0").candles:
+            candle.timestamp -= timedelta(hours=22)
+
+        scheduler._drop_outdated_buffers()
+
+        assert len(scheduler._buffer.get("E0") or []) == 0
+        assert len(scheduler._buffer.get("E1")) > 0
+
+    async def test_a_fresh_candle_does_not_keep_yesterdays_ones(
+        self, session_factory, monkeypatch
+    ):
+        # The market came back and printed before the tick: the newest candle
+        # is live, the 5 before it are from the previous stay.
+        scheduler, _ = self._scheduler(session_factory, monkeypatch)
+        candles = scheduler._buffer.get("E0").candles
+        for candle in list(candles)[:5]:
+            candle.timestamp -= timedelta(hours=22)
+        kept = len(candles) - 5
+
+        scheduler._drop_outdated_buffers()
+
+        assert len(scheduler._buffer.get("E0")) == kept
+
+    async def test_a_market_the_broker_refused_is_not_tried_again_today(
+        self, session_factory, monkeypatch
+    ):
+        scheduler, opened = self._scheduler(session_factory, monkeypatch)
+        scheduler._strategy.concurrent_positions = 1
+        scheduler.open_epic_guarded = AsyncMock(return_value=(None, None))
+
+        await scheduler._select_and_open()
+        first = scheduler.open_epic_guarded.await_count
+        await scheduler._select_and_open()
+
+        assert first == 8  # every candidate tried once, all bounced
+        assert scheduler.open_epic_guarded.await_count == first
+
+    async def test_missing_stream_references_are_fetched(self, session_factory):
+        streaming = MagicMock()
+        streaming.unverified_epics = MagicMock(return_value=["A"])
+        scheduler = _streaming_scheduler(session_factory, streaming)
+        market = _market("A")
+        market.bid = 2.5
+        scheduler._scanner.get_all_market_infos = AsyncMock(return_value=[market])
+
+        await scheduler._ensure_stream_references()
+        await scheduler._ensure_stream_references()  # throttled: one fetch
+
+        scheduler._scanner.get_all_market_infos.assert_awaited_once_with(["A"])
+        streaming.set_reference_prices.assert_called_once_with({"A": 2.5})
+
+    async def test_a_short_silence_keeps_its_history(
+        self, session_factory, monkeypatch
+    ):
+        scheduler, _ = self._scheduler(session_factory, monkeypatch)
+        before = len(scheduler._buffer.get("E0"))
+        for candle in scheduler._buffer.get("E0").candles:
+            candle.timestamp -= timedelta(minutes=45)
+
+        scheduler._drop_outdated_buffers()
+
+        assert len(scheduler._buffer.get("E0")) == before
+
+    async def test_a_refused_order_is_replaced_by_the_next_pick(
+        self, session_factory, monkeypatch
+    ):
+        scheduler, opened = self._scheduler(session_factory, monkeypatch)
+        accept = scheduler.open_epic_guarded.side_effect
+
+        async def _open(trading, intent, buf, **kwargs):
+            if intent.epic == "E1":
+                opened.append("E1 refused")
+                return None, None  # the broker bounced the order
+            return await accept(trading, intent, buf, **kwargs)
+
+        scheduler.open_epic_guarded = AsyncMock(side_effect=_open)
+
+        await scheduler._select_and_open()
+
+        assert opened == ["E0", "E1 refused", "E2", "E3", "E4", "E5"]
+
+    async def test_the_strategy_chooses_each_pick_from_what_was_opened(
+        self, session_factory, monkeypatch
+    ):
+        scheduler, opened = self._scheduler(session_factory, monkeypatch)
+        calls: list[tuple[list[str], list[str]]] = []
+
+        def _next_pick(remaining, taken):
+            calls.append(([i.epic for i, _ in remaining], [i.epic for i, _ in taken]))
+            return remaining[-1] if remaining and len(taken) < 2 else None
+
+        scheduler._strategy.next_pick = _next_pick
+
+        await scheduler._select_and_open()
+
+        assert opened == ["E7", "E6"]
+        assert calls[1] == ([f"E{i}" for i in range(7)], ["E7"])
+        assert calls[2][1] == ["E7", "E6"]
+
+    async def test_the_size_hint_becomes_the_quantity_multiplier(
+        self, session_factory, monkeypatch
+    ):
+        scheduler, _ = self._scheduler(session_factory, monkeypatch)
+        hints = {"E0": 5.6, "E1": 0.2}
+        scheduler._strategy.evaluate = MagicMock(
+            side_effect=lambda epic, buf: EntryIntent(
+                epic=epic,
+                direction="BUY",
+                score=float(8 - int(epic[1:])),
+                size_hint=hints.get(epic, 1.0),
+            )
+        )
+
+        await scheduler._select_and_open()
+
+        sent = {
+            call.args[1].epic: call.kwargs["quantity_multiplier"]
+            for call in scheduler.open_epic_guarded.await_args_list
+        }
+        assert sent["E0"] == 6
+        assert sent["E1"] == 1  # never below one minimum deal size
+        assert sent["E2"] == 1
+
+    async def test_the_wallet_gate_counts_the_multiplied_margin(
+        self, session_factory, monkeypatch
+    ):
+        scheduler, opened = self._scheduler(session_factory, monkeypatch)
+        scheduler._account_available_funds = AsyncMock(return_value=500.0)
+        scheduler._strategy.evaluate = MagicMock(
+            side_effect=lambda epic, buf: EntryIntent(
+                epic=epic,
+                direction="BUY",
+                score=float(8 - int(epic[1:])),
+                size_hint=6.0 if epic == "E0" else 1.0,
+            )
+        )
+
+        await scheduler._select_and_open()
+
+        # 6 x 100 € of margin does not fit in the 450 € spendable; one does.
+        assert "E0" not in opened
+        assert opened[0] == "E1"
+
+
+class TestStreamReferencePrices:
+    async def test_the_refresh_hands_the_snapshot_bids_to_the_stream(
+        self, session_factory
+    ):
+        settings = MagicMock()
+        settings.strategy_hour_close = 17
+        settings.streaming_max_epics = 40
+        settings.epic_risk_tiers_enabled = False
+        settings.epic_follow_closed_max = 0
+        streaming = MagicMock()
+        streaming.set_epics = AsyncMock()
+        scheduler = BotScheduler(
+            settings=settings,
+            client=MagicMock(),
+            buffer=MagicMock(),
+            market_data=MagicMock(),
+            recorder=MagicMock(),
+            epics=["A", "B"],
+            session_factory=session_factory,
+            candle_store=MagicMock(),
+            streaming=streaming,
+        )
+        ma, mb = _market("A"), _market("B")
+        ma.bid, mb.bid = 1.30987, 0.0
+        scheduler._scanner.get_all_market_infos = AsyncMock(return_value=[ma, mb])
+        scheduler._scanner.select_tradable = MagicMock(return_value=[ma, mb])
+        scheduler._scanner.select_diversified_subset = MagicMock(return_value=[ma, mb])
+        scheduler._scanner.get_non_tradable_reasons = MagicMock(return_value={})
+        scheduler._persist_epic_enrichment = AsyncMock()
+        scheduler._persist_tradable_flags = AsyncMock()
+
+        await scheduler._refresh_tradable_epics()
+
+        streaming.set_reference_prices.assert_called_once_with({"A": 1.30987})
+
+
+class TestNotifyKeepsTheSize:
+    async def test_the_signal_carries_the_multiplier(self, session_factory):
+        scheduler = _streaming_scheduler(session_factory, MagicMock())
+        scheduler._settings.open_mode = "notify"
+        scheduler._strategy = SimpleNamespace(name="open_basket")
+        trading = MagicMock()
+        trading.can_open_intent = AsyncMock(return_value=(True, None))
+        intent = EntryIntent(epic="E", direction="SELL", score=1.0)
+
+        _, reason = await scheduler.open_epic_guarded(
+            trading, intent, None, quantity_multiplier=6
+        )
+
+        assert reason == NOTIFY_REFUSAL
+        assert scheduler.signals.pending_size("E", "sell") == 6
+        assert scheduler.signals.pending_size("E", "BUY") == 1
+        assert scheduler.signals.pending_size("OTHER", "SELL") == 1
+
+
+class TestBuffersOnTheDealingScale:
+    """A buffer rehydrated from rows stored on the feed's scale is corrected."""
+
+    def _scheduler(self, session_factory):
+        scheduler = _streaming_scheduler(session_factory, MagicMock())
+        base = datetime.now(UTC) - timedelta(minutes=4)
+        for i, bid in enumerate((13098.7, 13100.2, 1.31005, 1.31010)):
+            scheduler._buffer.add_candle(
+                "GBPUSD", _candle(base + timedelta(minutes=i), bid=bid)
+            )
+        return scheduler
+
+    async def test_each_candle_is_measured_on_its_own(self, session_factory):
+        scheduler = self._scheduler(session_factory)
+        scheduler._reference_prices = {"GBPUSD": 1.30997}
+
+        scheduler._buffers_to_dealing_scale(["GBPUSD", "UNKNOWN"])
+
+        closes = scheduler._buffer.get("GBPUSD").bid_closes
+        assert closes == pytest.approx([1.30987, 1.31002, 1.31005, 1.31010])
+
+    async def test_without_a_reference_nothing_moves(self, session_factory):
+        scheduler = self._scheduler(session_factory)
+
+        scheduler._buffers_to_dealing_scale(["GBPUSD"])
+
+        assert scheduler._buffer.get("GBPUSD").bid_closes[0] == 13098.7
+
+
+class TestSessionHoursRefresh:
+    """The daily market closes are learned from the candle store, never IG."""
+
+    async def test_refresh_learns_the_closes_from_the_candle_minutes(
+        self, session_factory
+    ):
+        scheduler = _make_scheduler(session_factory)
+        day = 29_000 * 1440  # an arbitrary UTC midnight, in epoch minutes
+        always_on = [day + d * 1440 + m for d in range(4) for m in range(360, 1380)]
+        minutes = {f"BG.{i}": list(always_on) for i in range(3)}
+        minutes["COCOA"] = [
+            day + d * 1440 + m for d in range(4) for m in range(600, 1110)
+        ]
+        scheduler._candle_store.candle_minutes = AsyncMock(return_value=minutes)
+
+        await scheduler._refresh_session_hours()
+
+        (close,) = scheduler.session_hours.closes("COCOA")
+        assert close.minute_utc == 18 * 60 + 30
+        assert scheduler.session_hours.learned_at is not None
+
+    async def test_a_failed_refresh_keeps_the_previous_result(self, session_factory):
+        from src.markets.session_hours import SessionClose
+
+        scheduler = _make_scheduler(session_factory)
+        known = {"COCOA": (SessionClose(18 * 60 + 30, 5),)}
+        scheduler.session_hours.update(known)
+        scheduler._candle_store.candle_minutes = AsyncMock(
+            side_effect=RuntimeError("disk gone")
+        )
+
+        await scheduler._refresh_session_hours()
+
+        assert scheduler.session_hours.closes("COCOA") == known["COCOA"]
+
+
+class TestPublishedMarketHours:
+    """IG's published hours are read from the local reference file."""
+
+    def _write(self, tmp_path, epics: dict):
+        import json
+
+        path = tmp_path / "market_hours.json"
+        path.write_text(
+            json.dumps(
+                {"as_of": "2026-10-12", "timezone": "Europe/Paris", "epics": epics}
+            ),
+            encoding="utf-8",
+        )
+        return str(path)
+
+    def _cocoa(self) -> dict:
+        return {
+            "COCOA": {
+                "label": "cocoa",
+                "sessions": [{"open": "10:45", "close": "19:30"}],
+            }
+        }
+
+    async def test_refresh_loads_the_file(self, session_factory, tmp_path):
+        scheduler = _make_scheduler(session_factory)
+        scheduler._settings.market_hours_file = self._write(tmp_path, self._cocoa())
+        scheduler._candle_store.candle_minutes = AsyncMock(return_value={})
+
+        await scheduler._refresh_session_hours()
+
+        assert scheduler.market_hours.schedule("COCOA") is not None
+        assert scheduler.market_hours.schedule("OTHER") is None
+
+    async def test_a_broken_file_keeps_the_previous_table(
+        self, session_factory, tmp_path, caplog
+    ):
+        scheduler = _make_scheduler(session_factory)
+        scheduler._settings.market_hours_file = self._write(tmp_path, self._cocoa())
+        scheduler._load_market_hours()
+        (tmp_path / "market_hours.json").write_text("{broken", encoding="utf-8")
+
+        with caplog.at_level("ERROR"):
+            scheduler._load_market_hours()
+
+        assert scheduler.market_hours.schedule("COCOA") is not None
+        assert "Published market hours not loaded" in caplog.text
+
+    async def test_no_configured_file_leaves_the_table_empty(self, session_factory):
+        # A stub settings object (MagicMock attribute, not a path) is tolerated.
+        scheduler = _make_scheduler(session_factory)
+
+        scheduler._load_market_hours()
+
+        assert len(scheduler.market_hours) == 0
+
+    async def test_a_learned_close_the_file_does_not_explain_is_logged(
+        self, session_factory, tmp_path, caplog
+    ):
+        scheduler = _make_scheduler(session_factory)
+        scheduler._settings.market_hours_file = self._write(tmp_path, self._cocoa())
+        day = 29_000 * 1440
+        always_on = [day + d * 1440 + m for d in range(4) for m in range(360, 1380)]
+        minutes = {f"BG.{i}": list(always_on) for i in range(3)}
+        # Candles stop at 15:00 UTC every day; the file says 19:30 Paris.
+        minutes["COCOA"] = [
+            day + d * 1440 + m for d in range(4) for m in range(600, 900)
+        ]
+        scheduler._candle_store.candle_minutes = AsyncMock(return_value=minutes)
+
+        with caplog.at_level("WARNING"):
+            await scheduler._refresh_session_hours()
+
+        assert "Market hours disagree — COCOA" in caplog.text

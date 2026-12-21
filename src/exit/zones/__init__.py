@@ -13,6 +13,18 @@ independently in ``.env``:
 :class:`~src.exit.zones.basket.BasketCloseStop` (``basket``) is registered in
 zone 1, where it makes the profile close the whole book at once, and in the
 profit zone as a plain hold, so a basket leg is never trailed out on its own.
+:class:`~src.exit.zones.basketlock.BasketLockStop` (``basketlock``) is its zone-1
+variant: at the same instant it banks the winners and locks the rest behind
+stops instead of closing everything.
+:class:`~src.exit.zones.basketguard.BasketGuardStop` (``basketguard``) is
+``basketlock`` plus a risk limiter on a book still unlocked at 13:00: a closer
+stop on the legs that hold, a close on the only-losing legs their market's
+five-day trend goes against.
+
+:class:`~src.exit.zones.daytrail.DayTrailStop` (``daytrail``) is registered in
+**all four** registries: it trails the best price at the opening stop distance
+and closes at the day's end, a rule that does not depend on the zone — the four
+selectors take it together.
 
 One updater is registered in **three** of the registries at once:
 :class:`~src.exit.zones.adaptive.AdaptiveReadStop` (``adaptive``) reads the market
@@ -45,11 +57,29 @@ from src.exit.zones.basket import (
     basket_target_euro,
     explain_basket,
 )
+from src.exit.zones.basketguard import (
+    BASKET_GUARD_REASON,
+    BasketGuardParams,
+    BasketGuardStop,
+    explain_basket_guard,
+)
+from src.exit.zones.basketlock import (
+    BASKET_BANK_REASON,
+    BASKET_RECOVER_REASON,
+    BasketLockParams,
+    BasketLockStop,
+    explain_basket_lock,
+)
 from src.exit.zones.breakeven_band import (
     BreakevenBandStop,
     BreakevenLockStop,
     BreakevenSafeStop,
     LimitLooseStop,
+)
+from src.exit.zones.daytrail import (
+    DAY_END_CLOSE_REASON,
+    DayTrailParams,
+    DayTrailStop,
 )
 from src.exit.zones.secure import BreakevenHalfStop, SecureHoldStop
 from src.exit.zones.smartgroup import (
@@ -78,6 +108,9 @@ ZONESTART_UPDATERS: dict[str, type[StopUpdater]] = {
     UnderwaterTimedLiftStop.name: UnderwaterTimedLiftStop,
     SmartGroupStop.name: SmartGroupStop,
     BasketCloseStop.name: BasketCloseStop,
+    BasketLockStop.name: BasketLockStop,
+    BasketGuardStop.name: BasketGuardStop,
+    DayTrailStop.name: DayTrailStop,
 }
 
 #: Zone 2 (break-even → margin). Name → class; keys are valid ``CLOSE_ZONEMARGE``.
@@ -87,6 +120,7 @@ ZONEMARGE_UPDATERS: dict[str, type[StopUpdater]] = {
     BreakevenLockStop.name: BreakevenLockStop,
     BreakevenSafeStop.name: BreakevenSafeStop,
     LimitLooseStop.name: LimitLooseStop,
+    DayTrailStop.name: DayTrailStop,
 }
 
 #: Zone 3 (margin → profit trigger). Keys are valid ``CLOSE_ZONESECURE``.
@@ -94,6 +128,7 @@ ZONESECURE_UPDATERS: dict[str, type[StopUpdater]] = {
     SecureHoldStop.name: SecureHoldStop,
     AdaptiveReadStop.name: AdaptiveReadStop,
     BreakevenHalfStop.name: BreakevenHalfStop,
+    DayTrailStop.name: DayTrailStop,
 }
 
 #: Zone 4 (above the profit trigger). Keys are valid ``CLOSE_ZONEPROFIT``.
@@ -102,6 +137,7 @@ ZONEPROFIT_UPDATERS: dict[str, type[StopUpdater]] = {
     TrailingRatchetMoreStop.name: TrailingRatchetMoreStop,
     TrailingNoiseStop.name: TrailingNoiseStop,
     BasketCloseStop.name: BasketCloseStop,
+    DayTrailStop.name: DayTrailStop,
 }
 
 __all__ = [
@@ -120,6 +156,18 @@ __all__ = [
     "BasketParams",
     "basket_target_euro",
     "explain_basket",
+    "BASKET_BANK_REASON",
+    "BASKET_RECOVER_REASON",
+    "BasketLockParams",
+    "BasketLockStop",
+    "explain_basket_lock",
+    "BASKET_GUARD_REASON",
+    "BasketGuardParams",
+    "BasketGuardStop",
+    "explain_basket_guard",
+    "DAY_END_CLOSE_REASON",
+    "DayTrailParams",
+    "DayTrailStop",
     "GroupMember",
     "GroupPlanReport",
     "MemberValuation",

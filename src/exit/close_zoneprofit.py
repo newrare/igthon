@@ -43,7 +43,7 @@ lock the stop short of the margin, zone 3 ratchets it in steps beyond it).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from src.core.indicators import adverse_tick_noise, atr
 from src.exit.base import (
@@ -71,6 +71,12 @@ from src.exit.zones.base import (
     classify_zone,
 )
 from src.exit.zones.basket import BasketCloseStop
+from src.exit.zones.basketguard import (
+    BasketGuardStop,
+    market_trend,
+    trend_references,
+)
+from src.exit.zones.basketlock import BasketLockStop
 from src.exit.zones.breakeven_band import BreakevenBandStop
 from src.exit.zones.secure import SecureHoldStop
 from src.exit.zones.smartgroup import GroupMember, GroupPlanReport, SmartGroupStop
@@ -84,6 +90,11 @@ from src.stops.stop_support import StopSupport
 def _sign(direction: str | None) -> float:
     """``+1`` when profit is up (BUY), ``−1`` when profit is down (SELL)."""
     return -1.0 if direction == "SELL" else 1.0
+
+
+def _float_or_none(value: object) -> float | None:
+    """``value`` as a float, ``None`` when it is unset (a NULL column)."""
+    return None if value is None else float(value)  # type: ignore[arg-type]
 
 
 def _close_out_price(current_bid: float, spread: float, sign: float) -> float:
@@ -112,6 +123,40 @@ def _opened_at(position) -> datetime | None:
     if day is None or opened is None:
         return None
     return datetime.combine(day, opened, tzinfo=UTC)
+
+
+def _open_stop_distance(position, sign: float) -> float:
+    """Distance between the close-out price at open and the opening stop.
+
+    ``level_zero`` is the break-even in close-out terms and ``level_loose`` the
+    stop the position opened with (it never ratchets), so their gap is the whole
+    opening risk: the stop distance plus the spread paid at the open
+    (``pip_spread``). Taking the spread off leaves the distance the stop policy
+    chose. Returns 0.0 when a column is missing (adopted or legacy rows, bare
+    test stubs), which the readers treat as "unknown".
+    """
+    level_zero = float(getattr(position, "level_zero", 0) or 0)
+    opening_stop = float(getattr(position, "level_loose", 0) or 0)
+    if level_zero <= 0 or opening_stop <= 0:
+        return 0.0
+    spread = float(getattr(position, "pip_spread", 0) or 0)
+    return max(0.0, sign * (level_zero - opening_stop) - spread)
+
+
+#: ``reason_open`` of a position opened outside the bot and adopted from IG.
+_ADOPTED_REASON = "adopted"
+
+
+def _judged_since(position) -> datetime | None:
+    """Open instant ``basketguard`` judges a leg from, ``None`` to never judge it.
+
+    A position adopted from the broker was not sized by the bot: its stop is
+    the user's, so its distance is no measure of the market's ATR and the
+    limiter must leave the position alone.
+    """
+    if getattr(position, "reason_open", None) == _ADOPTED_REASON:
+        return None
+    return _opened_at(position)
 
 
 def _buffer_since(buf: EpicBuffer, opened_at: datetime | None) -> EpicBuffer:
@@ -318,15 +363,62 @@ class CloseZoneProfit(CloseProfile):
     def is_group_aware(self) -> bool:
         """True when the zone-1 updater manages the book as a whole.
 
-        ``smartgroup`` (a whole-book stop tightening) or ``basket`` (a whole-book
-        close). Selected in zone 1, but the decision is applied in **all four**
-        zones (see :meth:`evaluate`): the rule is about the book's total, so the
-        winners are handled alongside the losers.
+        ``smartgroup`` (a whole-book stop tightening), ``basket`` (a whole-book
+        close), ``basketlock`` or ``basketguard`` (both, leg by leg). Selected in
+        zone 1, but the decision is applied in **all four** zones (see
+        :meth:`evaluate`): the rule is about the book's total, so the winners are
+        handled alongside the losers.
         """
         return isinstance(self.underwater, (SmartGroupStop, BasketCloseStop))
 
+    @property
+    def has_basket_target(self) -> bool:
+        """True when zone 1 closes the book on a euro target (``basket*``)."""
+        return isinstance(self.underwater, BasketCloseStop)
+
+    def wants_trend(self, position, now: datetime) -> bool:
+        """True when this position's market trend is needed by the pre-pass.
+
+        Only ``basketguard`` reads a trend, and only for a leg it is about to
+        judge (see :mod:`src.exit.zones.basketguard`): the figure costs the
+        caller a lookup in the candle store, so it is asked for by name.
+        """
+        if not isinstance(self.underwater, BasketGuardStop):
+            return False
+        return self.underwater.wants_trend(
+            _judged_since(position), getattr(position, "basket_guard", None), now
+        )
+
+    def trend_lookup(
+        self, now: datetime
+    ) -> tuple[datetime, tuple[datetime, ...], timedelta] | None:
+        """What to read to know that trend: the instants and a tolerance.
+
+        The trend is the move between two mid prices, each from the last candle
+        closed within the tolerance before its instant: the recent one, and the
+        first of the earlier candidates that has a candle. ``None`` when no
+        trend is read.
+        """
+        if not isinstance(self.underwater, BasketGuardStop):
+            return None
+        guard = self.underwater.guard
+        return (*trend_references(now, guard), guard.trend_tolerance)
+
+    def market_trend(
+        self, recent_mid: float | None, earlier_mid: float | None
+    ) -> float | None:
+        """The trend those two mids make (positive = up), ``None`` if unknown."""
+        if not isinstance(self.underwater, BasketGuardStop):
+            return None
+        return market_trend(recent_mid, earlier_mid, self.underwater.guard)
+
     def group_member(
-        self, position, current_bid: float, buf: EpicBuffer
+        self,
+        position,
+        current_bid: float,
+        buf: EpicBuffer,
+        *,
+        trend: float | None = None,
     ) -> GroupMember | None:
         """Build the group pre-pass scalars for this position, or ``None``.
 
@@ -338,6 +430,9 @@ class CloseZoneProfit(CloseProfile):
         and shorts are valued in one pass, and the execution haircut the book is
         valued net of. Returns ``None`` when the profile is not group-aware or
         there is no candle to read a spread from.
+
+        ``trend`` is the market's five-day trend when the caller looked it up
+        (see :meth:`wants_trend`); it is passed through to the member.
         """
         if not self.is_group_aware:
             return None
@@ -346,31 +441,54 @@ class CloseZoneProfit(CloseProfile):
             return None
         sign = _sign(getattr(position, "direction", "BUY"))
         spread = float(last.spread or 0)
+        min_stop_distance = float(getattr(position, "min_stop_distance", 0) or 0)
+        # The adverse direction is a down-move for a long and an up-move for a
+        # short: measure the band on the sign-normalised close-out series.
+        closes = buf.offer_closes if sign < 0 else buf.bid_closes
         if isinstance(self.underwater, BasketCloseStop):
             # The basket values each leg at its live close-out price and sizes
-            # its target on the euro risk frozen at open: no noise, no haircut
-            # on a stop that never moves.
+            # its target on the euro risk frozen at open. The plain ``basket``
+            # never moves a stop, so it needs no noise band and no haircut;
+            # ``basketlock`` places stops behind the market and values the book
+            # at their fills, exactly as ``smartgroup`` does below.
+            noise = exec_slip = 0.0
+            if isinstance(self.underwater, BasketLockStop):
+                lock = self.underwater.lock
+                noise = adverse_tick_noise(
+                    [sign * c for c in closes], lock.noise_window, lock.noise_std_k
+                )
+                exec_slip = lock.exec_slip_k * (spread + max(noise, min_stop_distance))
             return GroupMember(
                 position_id=int(position.id),
                 level_open=float(position.level_open or 0),
                 level_follower=float(position.level_follower or 0),
                 euro_per_point=float(position.euro_per_point or 0),
                 current_price=_close_out_price(current_bid, spread, sign),
-                min_stop_distance=float(getattr(position, "min_stop_distance", 0) or 0),
-                noise=0.0,
+                min_stop_distance=min_stop_distance,
+                noise=noise,
                 sign=sign,
+                exec_slip=exec_slip,
                 euro_risk=float(getattr(position, "euro_stop", 0) or 0),
+                target_override=_float_or_none(
+                    getattr(position, "basket_target_euro", None)
+                ),
+                # What ``basketguard`` judges a leg on: how far it has been
+                # since the open, how wide its market breathes, and what was
+                # already decided for it.
+                open_stop_distance=_open_stop_distance(position, sign),
+                euro_min=_float_or_none(getattr(position, "euro_min", None)),
+                euro_max=_float_or_none(getattr(position, "euro_max", None)),
+                opened_at=_judged_since(position),
+                trend=trend,
+                guard=getattr(position, "basket_guard", None),
+                guard_stop=_float_or_none(getattr(position, "basket_guard_stop", None)),
             )
         smart: SmartGroupStop = self.underwater  # type: ignore[assignment]
-        # The adverse direction is a down-move for a long and an up-move for a
-        # short: measure the band on the sign-normalised close-out series.
-        closes = buf.offer_closes if sign < 0 else buf.bid_closes
         noise = adverse_tick_noise(
             [sign * c for c in closes],
             smart.params.noise_window,
             smart.params.noise_std_k,
         )
-        min_stop_distance = float(getattr(position, "min_stop_distance", 0) or 0)
         # Execution haircut — how far past its stop the exit is assumed to fill.
         # Scaled on the gap the ratchet itself opens between the software follower
         # and the broker order (one spread plus a noise cushion, see
@@ -412,15 +530,19 @@ class CloseZoneProfit(CloseProfile):
         pre-pass not running: the report carries the estimated book total, the gate
         it had to clear, and how each position was valued.
 
-        ``now`` and ``day_book`` are read by the ``basket`` close only (its 11:00
-        review and 17:30 alert, and the day's banked legs); ``smartgroup`` ignores
-        them.
+        ``now`` and ``day_book`` are read by the ``basket`` closes only (the 11:00
+        review and 17:30 alert, the day's banked legs and, for ``basketlock``,
+        the close reasons that prove the book already locked); ``smartgroup``
+        ignores them.
         """
         if isinstance(self.underwater, BasketCloseStop):
             return self.underwater.explain(
                 members,
                 now=now,
                 banked_euro=day_book.realized_euro if day_book is not None else 0.0,
+                closed_reasons=(
+                    day_book.reasons if day_book is not None else frozenset()
+                ),
             )
         if not self.is_group_aware:
             return None
@@ -451,9 +573,9 @@ class CloseZoneProfit(CloseProfile):
         for the updaters that price an exit against the day's result (``adaptive``)
         and ignored by every other one.
 
-        ``group_close`` is the whole-book close decided by the group pre-pass
-        (``basket``): when set, the position closes now with that reason, whatever
-        its zone.
+        ``group_close`` is the close decided for this position by the group
+        pre-pass (``basket`` for the whole book, ``basketlock`` leg by leg): when
+        set, the position closes now with that reason, whatever its zone.
         """
         if is_close_hour:
             return CloseDecision(action=ACTION_CLOSE, reason="end_of_day")
@@ -529,6 +651,7 @@ class CloseZoneProfit(CloseProfile):
             # judge the position rather than the price (see
             # :mod:`src.exit.zones.adaptive`).
             opened_at=_opened_at(position),
+            open_stop_distance=_open_stop_distance(position, sign),
             day_book=day_book if day_book is not None else DayBook(),
         )
 

@@ -168,7 +168,36 @@ class CloseProfile(ABC):
         """
         return False
 
-    def group_member(self, position, current_bid: float, buf: EpicBuffer):
+    @property
+    def has_basket_target(self) -> bool:
+        """True when the book is closed on an editable euro target (``basket*``)."""
+        return False
+
+    def wants_trend(self, position, now) -> bool:
+        """True when the group pre-pass needs this position's market trend.
+
+        The base profile reads no trend, so the caller never looks one up.
+        """
+        return False
+
+    def trend_lookup(self, now):
+        """The two instants and the tolerance that trend is read from, or ``None``."""
+        return None
+
+    def market_trend(
+        self, recent_mid: float | None, earlier_mid: float | None
+    ) -> float | None:
+        """The trend two mid prices make (positive = up), ``None`` if unknown."""
+        return None
+
+    def group_member(
+        self,
+        position,
+        current_bid: float,
+        buf: EpicBuffer,
+        *,
+        trend: float | None = None,
+    ):
         """Extract this position's scalars for the group pre-pass, or ``None``.
 
         Returns a lightweight member view consumed by :meth:`plan_group`, or

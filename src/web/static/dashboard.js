@@ -1385,7 +1385,7 @@ function _showChartEpic(epic) {
     if (pnlEl) pnlEl.style.display = 'none';
     const spreadEl = document.getElementById('chart-modal-spread');
     if (spreadEl) spreadEl.style.display = 'none';
-    ['chart-modal-shape', 'chart-modal-noise', 'chart-modal-armed'].forEach(
+    ['chart-modal-shape', 'chart-modal-market-close', 'chart-modal-noise', 'chart-modal-armed'].forEach(
         function(id) {
             const badge = document.getElementById(id);
             if (badge) badge.style.display = 'none';
@@ -1736,6 +1736,35 @@ function _renderChartShape(shape) {
     el.style.display = 'block';
 }
 
+// ── Market close badge ───────────────────────────────────────────────────────
+// Paint when this market closes next — the last moment a position on it can
+// still be closed or have its stop lifted today. The text, the word introducing
+// it ("Closes", "Open" for a market trading through the night, "Market" once it
+// is closed), its colour (grey, amber within the hour, red within 15 min or once
+// closed) and the tooltip naming the source are built server-side, from the
+// hours IG publishes or, failing that, from the candle history. Hidden when no
+// hours are known for the market.
+function _renderChartMarketClose(close) {
+    const el = document.getElementById('chart-modal-market-close');
+    if (!el) return;
+    if (!close || !close.text) {
+        el.style.display = 'none';
+        return;
+    }
+    el.textContent = '';
+    const label = document.createElement('span');
+    label.style.color = '#94a3b8';
+    label.textContent = (close.lead || 'Closes') + ' ';
+    const value = document.createElement('span');
+    value.style.color = close.tone || '#94a3b8';
+    value.style.fontWeight = '600';
+    value.textContent = close.text;
+    el.appendChild(label);
+    el.appendChild(value);
+    el.title = close.title || '';
+    el.style.display = 'block';
+}
+
 // ── Noise vs spread dial ─────────────────────────────────────────────────────
 // Two concentric discs on the same scale: the market's adverse tick-noise band
 // (the same one drawn under the bid — what a stop has to survive) and the
@@ -1919,6 +1948,54 @@ function armChartEuroTargetPrompt(btn) {
 
 function disarmChartEuroTarget(btn) { armChartEuroTarget(btn, null); }
 
+// ── Basket book target (OPEN tile) ───────────────────────────────────────────
+// Replace the automatic +1 ATR15 target of the basket close (``euro`` a number)
+// or restore it (``euro`` null). Written on every open leg; nothing reaches IG.
+async function setBasketTarget(btn, euro) {
+    const orig = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '…'; }
+    try {
+        const res = await fetch('/api/basket/target', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ euro: euro }),
+        });
+        const data = await res.json().catch(function() { return {}; });
+        if (res.ok) {
+            showToast(
+                euro === null ? 'Basket target: automatic' : 'Basket target set',
+                euro === null
+                    ? 'Back to +1 ATR15'
+                    : 'Closes the book as soon as it is above '
+                        + (euro >= 0 ? '+' : '') + euro.toFixed(2) + ' €',
+                'success'
+            );
+        } else {
+            showToast('Target not set', data.error || 'Rejected', 'error');
+        }
+    } catch (e) {
+        showToast('Target not set', e.message, 'error');
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = orig; }
+    }
+}
+
+function editBasketTarget(btn, current) {
+    const raw = window.prompt(
+        'Close the whole basket as soon as the book is above… (€, e.g. 10)',
+        String(current)
+    );
+    if (raw === null) return;
+    const euro = parseFloat(String(raw).replace(',', '.').trim());
+    if (!isFinite(euro)) {
+        showToast('Target not set', 'Enter a euro figure, e.g. 10', 'error');
+        return;
+    }
+    setBasketTarget(btn, euro);
+}
+
+function resetBasketTarget(btn) { setBasketTarget(btn, null); }
+
 // Manual exit of the position currently shown on the chart, reusing the same
 // confirm + toast flow as the positions table.
 async function closeChartPosition(btn) {
@@ -2002,6 +2079,7 @@ async function _loadChart(epic, initial) {
         _renderChartPnl(trades);
         _renderChartSpread(data.spread);
         _renderChartShape(data.shape);
+        _renderChartMarketClose(data.marketClose);
         _renderChartNoise(candles[candles.length - 1], data.spread);
         const rawBids = candles.map(function(c) { return c.bid; });
         // Offer (ask) curve. A long is filled on the offer, so level_open/zero sit

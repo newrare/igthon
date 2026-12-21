@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from src.stops.base import StopDistance
 from src.stops.stop_atr import StopAtr
+from src.stops.stop_day import StopDay
 from src.stops.stop_far import StopFar
 from src.stops.stop_hourlow import StopHourLow, noise_floor_distance, window_extreme
 from src.stops.stop_linearspeed import StopLinearSpeed, weighted_resistance
@@ -27,6 +28,7 @@ from src.stops.stop_support import StopSupport, weighted_support
 STOP_DISTANCES: dict[str, type[StopDistance]] = {
     StopAtr.name: StopAtr,
     StopFar.name: StopFar,
+    StopDay.name: StopDay,
     StopSupport.name: StopSupport,
     StopRegression.name: StopRegression,
     StopLinearSpeed.name: StopLinearSpeed,
@@ -52,6 +54,7 @@ def get_stop_distance(name: str, settings) -> StopDistance:
 __all__ = [
     "STOP_DISTANCES",
     "StopAtr",
+    "StopDay",
     "StopFar",
     "StopSupport",
     "StopRegression",

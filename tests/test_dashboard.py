@@ -870,6 +870,23 @@ class TestRenderDashboard:
         for key in _FRAGMENT_KEYS:
             assert f'id="frag-{key}"' in html
 
+    def test_demo_banner_is_shown_in_demo(self):
+        html = _render_dashboard(_settings(), _base_state())
+        assert 'class="env-banner env-banner-demo"' in html
+        assert "env-banner-live" not in html
+        assert "<title>[DEMO] " in html
+
+    def test_live_banner_is_shown_in_live(self):
+        # Real money must be impossible to miss: red LIVE banner + tab title.
+        settings = _settings()
+        settings.ig_env = SimpleNamespace(value="live")
+        settings.ig_account_id = "LIVE123"
+        html = _render_dashboard(settings, _base_state())
+        assert 'class="env-banner env-banner-live"' in html
+        assert "LIVE — real money" in html
+        assert "Account LIVE123" in html
+        assert "<title>[LIVE] " in html
+
     def test_signals_section_exposes_the_alert_controls(self):
         # A signal the user neither hears nor is notified about is a missed
         # trade: both controls must reach the page, and the chime must be
@@ -951,7 +968,7 @@ class TestRenderDashboard:
         # ``?v=`` query whenever the file changes so browsers don't serve a
         # stale cached copy (the reason a JS change can appear to "not work").
         html = _render_dashboard(_settings(), _base_state())
-        assert "/static/dashboard.js?v=53" in html
+        assert "/static/dashboard.js?v=56" in html
 
     def test_page_has_per_section_refresh_stamps(self):
         html = _render_dashboard(_settings(), _base_state())
@@ -1663,7 +1680,15 @@ class _NoopSession:
 
 
 async def _guarded_open(
-    trading, intent, buf, *, allow_short=False, allow_reopen=False, manual=False
+    trading,
+    intent,
+    buf,
+    *,
+    allow_short=False,
+    allow_reopen=False,
+    manual=False,
+    quantity_multiplier=1,
+    max_euro_risk=None,
 ):
     """Faithful stand-in for ``BotScheduler.open_epic_guarded``.
 
@@ -1695,6 +1720,8 @@ def _manual_app() -> object:
         open_epic_guarded=_guarded_open,
         # The route drops any pending proposal on the epic the user just opened.
         signals=SignalBook(),
+        # The active entry strategy; it may carry an order-time risk ceiling.
+        strategy=SimpleNamespace(),
     )
     return app, epic
 
@@ -2030,6 +2057,48 @@ class TestManualOpenEndpoint:
 
         assert resp.status_code == 200
         assert app.state.scheduler.signals.pending() == []
+
+    async def test_answering_a_signal_deals_the_size_it_proposed(self, monkeypatch):
+        # Notify mode keeps the sizing: the bot would have dealt six minimum
+        # sizes, so does the manual open that answers its signal.
+        app, epic = _manual_app()
+        app.state.scheduler.signals.record(epic, "SELL", size=6)
+        seen: list[tuple[str, int]] = []
+
+        async def _recording_open(trading, intent, buf, **kwargs):
+            seen.append((intent.direction, kwargs["quantity_multiplier"]))
+            return None, "stop here"
+
+        app.state.scheduler.open_epic_guarded = _recording_open
+        monkeypatch.setattr(_ROUTER_MOD, "TradingService", lambda *a, **k: None)
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            await client.post(f"/api/positions/open/{epic}", json={"direction": "SELL"})
+            await client.post(f"/api/positions/open/{epic}", json={"direction": "BUY"})
+
+        assert seen == [("SELL", 6), ("BUY", 1)]
+
+    async def test_answering_a_sized_signal_keeps_the_risk_ceiling(self, monkeypatch):
+        # In notify mode this route is where the multiplied size meets a real
+        # quote, so it carries the strategy's order-time ceiling. A plain x1
+        # manual open is the user's own call and is never capped.
+        app, epic = _manual_app()
+        app.state.scheduler.strategy = SimpleNamespace(max_position_risk_eur=800.0)
+        app.state.scheduler.signals.record(epic, "SELL", size=6)
+        seen: list[tuple[int, float | None]] = []
+
+        async def _recording_open(trading, intent, buf, **kwargs):
+            seen.append((kwargs["quantity_multiplier"], kwargs["max_euro_risk"]))
+            return None, "stop here"
+
+        app.state.scheduler.open_epic_guarded = _recording_open
+        monkeypatch.setattr(_ROUTER_MOD, "TradingService", lambda *a, **k: None)
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            await client.post(f"/api/positions/open/{epic}", json={"direction": "SELL"})
+            await client.post(f"/api/positions/open/{epic}", json={"direction": "BUY"})
+
+        assert seen == [(6, 800.0), (1, None)]
 
     async def test_open_rejected_returns_400(self, monkeypatch):
         app, epic = _manual_app()
@@ -2368,3 +2437,314 @@ class TestReviewSignalCard:
 
         assert "REVIEW" in html_out
         assert "No pending signal" in html_out
+
+
+# ── Market close (learned from the candle history) ───────────────────────────
+
+
+def _close_scheduler(closes: dict, published: dict | None = None) -> SimpleNamespace:
+    """A scheduler stand-in carrying only the market hours.
+
+    ``closes`` are the closes learned from candles; ``published`` the epics of a
+    published-hours file (IG's own hours), read on 2026-10-12.
+    """
+    from src.markets.market_hours import MarketHours
+    from src.markets.session_hours import SessionHours
+
+    hours = SessionHours()
+    hours.update(closes)
+    market_hours = MarketHours()
+    if published is not None:
+        market_hours = MarketHours.from_dict(
+            {"as_of": "2026-10-12", "timezone": "Europe/Paris", "epics": published}
+        )
+    return SimpleNamespace(session_hours=hours, market_hours=market_hours)
+
+
+def _published(label: str, *sessions: dict) -> dict:
+    """One entry of the published-hours file."""
+    return {"label": label, "sessions": list(sessions)}
+
+
+class TestMarketClose:
+    """Until when a position can still be closed or have its stop lifted."""
+
+    # A Monday in winter: Paris is UTC+1.
+    _NOON = datetime(2026, 11, 2, 12, 0, tzinfo=UTC)
+
+    def _cocoa(self) -> SimpleNamespace:
+        from src.markets.session_hours import SessionClose
+
+        return _close_scheduler({"COCOA": (SessionClose(18 * 60 + 30, days_seen=7),)})
+
+    def test_next_close_is_given_on_the_paris_clock_with_a_countdown(self):
+        from src.web.routes.dashboard.state import _market_close_view
+
+        view = _market_close_view(self._cocoa(), PriceBuffer(), "COCOA", self._NOON)
+
+        assert view["text"] == "19:30 · in 6h30"
+        assert view["closed"] is False
+        assert view["minutes"] == 390
+        assert view["tone"] == "#94a3b8"
+        assert "7 days" in view["title"]
+        assert "19:30" in view["title"]
+
+    def test_the_countdown_turns_amber_then_red(self):
+        from src.web.routes.dashboard.state import _market_close_view
+
+        scheduler = self._cocoa()
+        soon = self._NOON.replace(hour=17, minute=45)
+        imminent = self._NOON.replace(hour=18, minute=20)
+
+        amber = _market_close_view(scheduler, PriceBuffer(), "COCOA", soon)
+        red = _market_close_view(scheduler, PriceBuffer(), "COCOA", imminent)
+
+        assert (amber["text"], amber["tone"]) == ("19:30 · in 45 min", "#f59e0b")
+        assert (red["text"], red["tone"]) == ("19:30 · in 10 min", "#ef4444")
+
+    def test_a_market_that_stopped_quoting_at_its_close_is_closed(self):
+        from src.feed.price_buffer import Candle
+        from src.web.routes.dashboard.state import _market_close_view
+
+        buffer = PriceBuffer()
+        last = self._NOON.replace(hour=18, minute=29)
+        buffer.add_candle(
+            "COCOA",
+            Candle(
+                timestamp=last,
+                bid_open=1.0,
+                bid_close=1.0,
+                bid_high=1.0,
+                bid_low=1.0,
+                offer_open=1.1,
+                offer_close=1.1,
+                offer_high=1.1,
+                offer_low=1.1,
+            ),
+        )
+        evening = self._NOON.replace(hour=20)
+
+        view = _market_close_view(self._cocoa(), buffer, "COCOA", evening)
+
+        assert view["closed"] is True
+        assert view["text"] == "closed since 19:30"
+        assert view["tone"] == "#ef4444"
+
+    def test_an_intraday_pause_is_flagged_and_tomorrow_is_named(self):
+        from src.markets.session_hours import SessionClose
+        from src.web.routes.dashboard.state import _market_close_view
+
+        scheduler = _close_scheduler(
+            {
+                "WHEAT": (
+                    SessionClose(13 * 60 + 45, days_seen=9, pause_minutes=75),
+                    SessionClose(19 * 60 + 20, days_seen=8),
+                )
+            }
+        )
+
+        morning = _market_close_view(scheduler, PriceBuffer(), "WHEAT", self._NOON)
+        night = _market_close_view(
+            scheduler, PriceBuffer(), "WHEAT", self._NOON.replace(hour=21)
+        )
+
+        assert morning["text"] == "14:45 (pause) · in 1h45"
+        assert morning["pause"] is True
+        assert "14:45 (pause), 20:20" in morning["title"]
+        assert night["text"].startswith("Tue 14:45 (pause)")
+
+    def test_unknown_market_or_no_scheduler_gives_nothing(self):
+        from src.web.routes.dashboard.state import _market_close_view
+
+        assert _market_close_view(self._cocoa(), PriceBuffer(), "FOREX") is None
+        assert _market_close_view(None, PriceBuffer(), "COCOA") is None
+        # A scheduler without a learned table (older stub, mock) is tolerated.
+        assert _market_close_view(SimpleNamespace(), PriceBuffer(), "COCOA") is None
+
+    def test_published_hours_win_over_the_learned_close(self):
+        from src.markets.session_hours import SessionClose
+        from src.web.routes.dashboard.state import _market_close_view
+
+        scheduler = _close_scheduler(
+            {"COCOA": (SessionClose(18 * 60 + 30, days_seen=7),)},
+            published={
+                "COCOA": _published(
+                    "Cacao (US) — New York 10h45-19h30",
+                    {"open": "10:45", "close": "19:30"},
+                )
+            },
+        )
+
+        view = _market_close_view(scheduler, PriceBuffer(), "COCOA", self._NOON)
+
+        assert view["source"] == "published"
+        assert (view["lead"], view["text"]) == ("Closes", "19:30 · in 6h30")
+        # The tooltip quotes IG's row and adds what the candles show.
+        assert "Cacao (US) — New York 10h45-19h30" in view["title"]
+        assert "2026-10-12" in view["title"]
+        assert "Candles of this market stop at 19:30" in view["title"]
+
+    def test_published_hours_know_the_market_is_closed_and_when_it_opens(self):
+        from src.web.routes.dashboard.state import _market_close_view
+
+        scheduler = _close_scheduler(
+            {},
+            published={
+                "COCOA": _published("cocoa", {"open": "10:45", "close": "19:30"})
+            },
+        )
+        early = self._NOON.replace(hour=8)  # 09:00 in Paris, before the open
+
+        view = _market_close_view(scheduler, PriceBuffer(), "COCOA", early)
+
+        assert view["closed"] is True
+        assert (view["lead"], view["text"]) == ("Market", "closed · opens 10:45")
+        assert view["tone"] == "#ef4444"
+
+    def test_a_published_pause_names_the_reopen_time(self):
+        from src.web.routes.dashboard.state import _market_close_view
+
+        scheduler = _close_scheduler(
+            {},
+            published={
+                "WHEAT": _published(
+                    "wheat",
+                    {"open": "02:00", "close": "14:45"},
+                    {"open": "15:30", "close": "20:20"},
+                )
+            },
+        )
+
+        morning = _market_close_view(scheduler, PriceBuffer(), "WHEAT", self._NOON)
+        afternoon = _market_close_view(
+            scheduler, PriceBuffer(), "WHEAT", self._NOON.replace(hour=18, minute=30)
+        )
+
+        assert morning["text"] == "14:45 (pause → 15:30) · in 1h45"
+        assert morning["pause"] is True
+        # The end of the day is not a pause.
+        assert afternoon["text"] == "20:20 · in 50 min"
+        assert afternoon["tone"] == "#f59e0b"
+
+    def test_a_market_trading_through_the_night_says_so(self):
+        from src.web.routes.dashboard.state import _market_close_view
+
+        scheduler = _close_scheduler(
+            {},
+            published={
+                "EURUSD": _published("forex", {"from": "sun 22:00", "to": "fri 22:59"})
+            },
+        )
+        friday = self._NOON.replace(day=6)
+
+        monday = _market_close_view(scheduler, PriceBuffer(), "EURUSD", self._NOON)
+        last_day = _market_close_view(scheduler, PriceBuffer(), "EURUSD", friday)
+
+        assert (monday["lead"], monday["text"]) == ("Open", "24h · closes Fri 22:59")
+        assert monday["tone"] == "#94a3b8"
+        # On the last day the close is tonight: back to a plain countdown.
+        assert (last_day["lead"], last_day["text"]) == ("Closes", "22:59 · in 9h59")
+
+    def test_an_unlisted_market_falls_back_to_the_learned_close(self):
+        from src.markets.session_hours import SessionClose
+        from src.web.routes.dashboard.state import _market_close_view
+
+        scheduler = _close_scheduler(
+            {"BANKS": (SessionClose(21 * 60, days_seen=12),)},
+            published={
+                "COCOA": _published("cocoa", {"open": "10:45", "close": "19:30"})
+            },
+        )
+
+        view = _market_close_view(scheduler, PriceBuffer(), "BANKS", self._NOON)
+
+        assert view["source"] == "learned"
+        assert view["text"] == "22:00 · in 9h00"
+        assert "IG publishes no hours for it" in view["title"]
+
+    def _position(self, epic: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            id=1,
+            date=date(2026, 11, 2),
+            time_open=time(10, 0, 0),
+            epic=epic,
+            epic_name="Cocoa",
+            level_open=100.0,
+            level_zero=100.0,
+            level_win=110.0,
+            level_stop=95.0,
+            quantity=1,
+            euro=5.0,
+            strategy=SimpleNamespace(value="target"),
+        )
+
+    def test_positions_table_shows_the_close_of_each_market(self):
+        view = {
+            "text": "19:30 · in 45 min",
+            "tone": "#f59e0b",
+            "title": "Market closes (Paris time): 19:30.",
+        }
+        state = _base_state(
+            open_positions=[self._position("COCOA"), self._position("FOREX")],
+            market_close={"COCOA": view, "FOREX": None},
+            kpis={**_base_kpis(), "open_trades": 2, "open_pnl": 10.0},
+        )
+
+        modal = _build_fragments(state)["positions_modal"]
+
+        assert "Market close" in modal
+        assert "19:30 · in 45 min" in modal
+        assert "#f59e0b" in modal
+        # A market neither source knows says so instead of guessing.
+        assert "No trading hours known" in modal
+
+    def test_empty_positions_table_spans_the_new_column(self):
+        modal = _build_fragments(_base_state())["positions_modal"]
+        assert 'colspan="11"' in modal
+
+    def test_market_table_flags_the_close_on_a_row_with_an_open_position(self):
+        row = {
+            "epic": "COCOA",
+            "bid": 100.0,
+            "dots": 30,
+            "high": 101.0,
+            "low": 99.0,
+        }
+        view = {"text": "19:30 · in 6h30", "tone": "#94a3b8", "title": "habit"}
+
+        with_position = _build_fragments(
+            _base_state(market_summary=[{**row, "market_close": view}])
+        )["market_rows"]
+        without = _build_fragments(_base_state(market_summary=[row]))["market_rows"]
+
+        assert "19:30 · in 6h30" in with_position
+        assert 'data-lucide="clock"' in with_position
+        assert 'data-lucide="clock"' not in without
+
+    async def test_chart_payload_carries_the_market_close(self, app):
+        app.state.scheduler = self._cocoa()
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            known = (await client.get("/api/chart/COCOA")).json()
+            unknown = (await client.get("/api/chart/FOREX")).json()
+
+        assert known["marketClose"]["text"].startswith(
+            ("19:30", "closed", "Mon", "Tue")
+        )
+        assert unknown["marketClose"] is None
+
+    def test_chart_draws_the_market_close_badge(self):
+        body = _js_function("_renderChartMarketClose")
+        assert "chart-modal-market-close" in body
+        assert "close.text" in body
+        # The word in front of the text comes from the server ("Closes", "Open",
+        # "Market"), so a market open all night is not announced as "Closes 24h".
+        assert "close.lead" in body
+        # Reset with the other badges when another epic is opened.
+        assert "'chart-modal-shape', 'chart-modal-market-close'" in _static(
+            "dashboard.js"
+        )
+        assert 'id="chart-modal-market-close"' in _render_dashboard(
+            _settings(), _base_state()
+        )
+        assert "_renderChartMarketClose(data.marketClose)" in _static("dashboard.js")

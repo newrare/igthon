@@ -31,8 +31,11 @@ class EntryIntent:
         epic: Market identifier the intent targets.
         direction: ``"BUY"`` or ``"SELL"``.
         size_hint: Multiplier applied by the sizing layer on top of the
-            risk-based quantity (default ``1.0`` = no scaling). It is a *hint*,
-            not a quantity: the execution layer remains free to bound it.
+            minimum deal size (default ``1.0`` = no scaling). It is a *hint*,
+            not a quantity: the execution layer deals whole multiples, so the
+            rolling selector rounds it to the nearest integer, never below one.
+            A ranker sets it from :meth:`EntryStrategy.filter_by_risk`, the one
+            hook that knows what an epic costs in euros.
         score: Diagnostic confidence figure for logging/UI only (e.g. the
             efficiency ratio). It has no effect on the exit.
     """
@@ -158,6 +161,12 @@ class EntryStrategy(ABC):
     # since the most recent open, so positions are spaced out instead of fired in
     # a burst.
     open_cooldown_minutes: int = 0
+    # Ceiling (euros) on the worst-case risk of one position this strategy opens,
+    # checked by the execution layer on the figures of the order itself (live
+    # contract value, quantity, broker stop). ``None`` (default) = no ceiling.
+    # A strategy that multiplies its quantity sets it: the multiplier is chosen
+    # from an estimate, and this is what stops a wrong estimate at the door.
+    max_position_risk_eur: float | None = None
     # When True the rolling selector prices every ranked candidate in euros
     # (estimated worst-case loss = its candidate stop distance x the epic's
     # euro-per-point, floored by IG's minimum stop distance) and hands the
@@ -215,6 +224,28 @@ class EntryStrategy(ABC):
         :meth:`~src.entry.open_five.OpenFive.filter_ranked`.
         """
         return ranked
+
+    def next_pick(
+        self,
+        remaining: list[tuple[EntryIntent, EpicBuffer]],
+        taken: list[tuple[EntryIntent, EpicBuffer]],
+    ) -> tuple[EntryIntent, EpicBuffer] | None:
+        """The next candidate to open — the best one left, by default.
+
+        The rolling selector opens its candidates one at a time and calls this
+        before each order. ``remaining`` holds the candidates not tried yet, in
+        ranking order; ``taken`` the ones already opened (or signalled) in this
+        pass. A candidate the gates, the wallet or the broker refused is dropped
+        from ``remaining`` and never added to ``taken``.
+
+        :meth:`filter_ranked` judges the ranking once, before any order, so it
+        can only plan for the candidates it *expects* to be opened. This hook is
+        asked again after every outcome: a strategy whose choice depends on what
+        is already in the book (a basket of unrelated markets) can replace a
+        refused candidate by the best one that still fits the others. Returning
+        ``None`` ends the pass.
+        """
+        return remaining[0] if remaining else None
 
     def filter_by_risk(
         self,

@@ -395,6 +395,15 @@ a.kpi-tile:hover {
 
 /* Secondary sub-line (e.g. the OPEN tile's book value at the planned stops):
    smaller and dimmer than .kpi-sub so it reads as a footnote to it. */
+/* Edit / reset buttons of the basket target line on the OPEN tile. */
+.basket-target-btn {
+  background: none;
+  border: none;
+  color: #60a5fa;
+  cursor: pointer;
+  font-size: 0.7rem;
+  padding: 0 2px;
+}
 .kpi-sub-alt {
   font-size: 0.58rem;
   /* --text-dim is barely legible on the tile background at this size: the
@@ -1577,3 +1586,43 @@ footer {
 .alert-ok   { color: var(--green); border-color: rgba(74, 222, 128, 0.25); }
 .alert-warn { color: var(--amber); border-color: rgba(245, 158, 11, 0.25); }
 .alert-bad  { color: var(--red);   border-color: rgba(239, 68, 68, 0.25); }
+
+/* ── IG environment banner (DEMO / LIVE) ──────────────────────────────────── */
+/* Always on top of the dashboard: LIVE is red (real money), DEMO is blue, so
+   the two accounts can never be mistaken. Selected by IG_ENV in .env. */
+.env-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.8rem;
+  padding: 0.9rem 1rem;
+  margin: 0 0 1rem;
+  border-radius: 8px;
+  font-size: 1.8rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  text-align: center;
+  flex-wrap: wrap;
+}
+.env-banner .lc-icon { flex: 0 0 auto; width: 30px; height: 30px; }
+.env-banner-account {
+  font-size: 0.95rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  opacity: 0.85;
+}
+.env-banner-live {
+  background: #b91c1c;
+  border: 2px solid #ef4444;
+  color: #fff;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.25);
+}
+.env-banner-demo {
+  background: #1d4ed8;
+  border: 2px solid #60a5fa;
+  color: #fff;
+}
+@media (max-width: 600px) {
+  .env-banner { font-size: 1.2rem; }
+}

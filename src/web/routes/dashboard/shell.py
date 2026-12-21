@@ -1,5 +1,7 @@
 """Full-page dashboard shell (skeleton embedding the dynamic fragments)."""
 
+from html import escape
+
 from src.web.routes.dashboard.components import (
     render_button,
     render_confirm_modal,
@@ -167,6 +169,12 @@ def _render_modals(settings, frags: dict[str, str]) -> str:
                     '<div id="chart-modal-shape" style="font-size:0.82rem;'
                     "background:rgba(28,23,20,0.78);padding:3px 9px;"
                     'border-radius:4px;display:none;"></div>'
+                    # When this market closes next (learned from its candle
+                    # history): until when a position on it can still be
+                    # closed or have its stop lifted.
+                    '<div id="chart-modal-market-close" style="font-size:0.82rem;'
+                    "background:rgba(28,23,20,0.78);padding:3px 9px;"
+                    'border-radius:4px;display:none;"></div>'
                     # Noise vs spread: two concentric discs sized by the market's
                     # own tick-noise band and by the dealing spread, so it is
                     # visible at a glance whether the noise a stop has to survive
@@ -298,6 +306,39 @@ def _render_modals(settings, frags: dict[str, str]) -> str:
     )
 
 
+def _ig_env_name(settings) -> str:
+    """Return ``"live"`` or ``"demo"`` from settings.ig_env (enum or plain)."""
+    env = getattr(settings, "ig_env", None)
+    return "live" if str(getattr(env, "value", env)).lower() == "live" else "demo"
+
+
+def _render_env_banner(settings) -> str:
+    """Big top banner telling which IG account the bot trades on.
+
+    LIVE is red (real money), DEMO is blue, so the two dashboards can never be
+    mistaken for each other. Switching is IG_ENV in .env.
+    """
+    env = _ig_env_name(settings)
+    account = getattr(settings, "ig_account_id", "") or ""
+    account_html = (
+        f'<span class="env-banner-account">Account {escape(str(account))}</span>'
+        if isinstance(account, str) and account
+        else ""
+    )
+    if env == "live":
+        label = "LIVE — real money"
+        icon = "alert-octagon"
+    else:
+        label = "DEMO — practice account"
+        icon = "flask-conical"
+    return (
+        f'<div class="env-banner env-banner-{env}" role="status">'
+        f'<i data-lucide="{icon}" class="lc-icon"></i>'
+        f'<span class="env-banner-label">{label}</span>'
+        f"{account_html}</div>"
+    )
+
+
 def _render_connection_banner(state: dict) -> str:
     """Banner shown when the bot is not connected to IG.
 
@@ -313,7 +354,7 @@ def _render_connection_banner(state: dict) -> str:
             '<i data-lucide="alert-triangle" class="lc-icon"></i>'
             "<span><strong>Not connected to IG.</strong> "
             f"The dashboard is running in read-only mode. Reason: {error}. "
-            "Check <code>IG_API_KEY</code> and credentials in <code>.env</code> — "
+            "Check the IG_DEMO_* / IG_LIVE_* credentials in <code>.env</code> — "
             "the bot retries automatically and goes live once it connects.</span>"
             "</div>"
         )
@@ -337,20 +378,23 @@ def _render_dashboard(settings, state: dict) -> str:
     """
     frags = _build_fragments(state)
     modals = _render_modals(settings, frags)
+    env_tag = _ig_env_name(settings).upper()
 
     return f"""<!DOCTYPE html>
 <html>
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>IG Trading Bot — Dashboard</title>
-    <link rel="stylesheet" href="/static/style.css?v=21">
+    <title>[{env_tag}] IG Trading Bot — Dashboard</title>
+    <link rel="stylesheet" href="/static/style.css?v=23">
     <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
     <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
 </head>
 <body>
 {modals}
 <div class="container">
+
+    {_render_env_banner(settings)}
 
     {_render_connection_banner(state)}
 
@@ -476,7 +520,7 @@ def _render_dashboard(settings, state: dict) -> str:
 </div>
 
 <script src="/static/tables.js?v=2"></script>
-<script src="/static/dashboard.js?v=53"></script>
+<script src="/static/dashboard.js?v=56"></script>
 <script src="/static/reading.js?v=1"></script>
 </body>
 </html>"""

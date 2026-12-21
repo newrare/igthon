@@ -4,9 +4,11 @@ IG published limits (non-trading):
   - 30 requests / minute per account
   - 60 requests / minute per API key (application-level)
 
-Runtime limits (``src/main.py``) stay at or below both, the per-minute cap being
-the binding one against ``error.public-api.exceeded-api-key-allowance``:
-  - max_per_minute=30  (per-account limit, and half the per-API-key limit)
+Runtime limits (``src/main.py``) stay below both, the per-minute cap being the
+binding one against ``error.public-api.exceeded-api-key-allowance``:
+  - max_per_minute=25  (5 under the per-account limit: the session calls —
+                        login, token refresh, streaming tokens — are not counted
+                        by the guard, and at 30 each startup discovery drew a 403)
   - max_per_second=20  (burst ceiling only; the per-minute cap always bites first)
 
 Guard defaults are stricter still, for one-off scripts that share the same key:

@@ -10,6 +10,8 @@ from sqlalchemy import select
 
 from src.core.api_queue import Priority
 from src.core.reading import CurveReading
+from src.markets.market_hours import MarketHours, MarketSchedule
+from src.markets.session_hours import SessionHours
 from src.models.day import Day
 from src.models.epic import Epic
 from src.models.position import Position, PositionState
@@ -361,7 +363,17 @@ def _close_reason_label(reason: str | None) -> tuple[str, str]:
         "flat_profit": ("Flat — gain taken", "#4ade80"),
         # The 10:00 basket closed as a whole (src/exit/zones/basket.py).
         "basket_win": ("Basket — gain taken", "#4ade80"),
+        # ``basketlock`` (src/exit/zones/basketlock.py): a winner banked when the
+        # book locked, and a locked loser closed once back in profit.
+        "basket_bank": ("Basket — winner banked", "#4ade80"),
+        "basket_recover": ("Basket — loser recovered", "#4ade80"),
+        # ``basketguard`` (src/exit/zones/basketguard.py): an only-losing leg
+        # closed at 13:00 because its market's five-day trend went against it.
+        "basket_guard": ("Basket — cut against trend", "#ef4444"),
         "basket_eod": ("Basket — 17:30 close", "#60a5fa"),
+        # ``daytrail`` (src/exit/zones/daytrail.py): closed by the clock at the
+        # day's end, whatever the result.
+        "day_end": ("Day end — 20:00 UTC", "#60a5fa"),
     }
     if reason in mapping:
         return mapping[reason]
@@ -375,6 +387,7 @@ def _close_reason_label(reason: str | None) -> tuple[str, str]:
 _FORCED_CLOSE_REASONS = {
     "end_of_day",
     "basket_eod",
+    "day_end",
     "manual",
     "euro_target",
     "now",
@@ -752,6 +765,13 @@ async def _gather_dashboard_state(request: Request) -> dict:
     # the last pass could not value the book.
     group_book = getattr(scheduler, "group_book", None) if scheduler else None
     kpis["group_book_euro"] = group_book.total_euro if group_book else None
+    # The basket's book target (``basket`` / ``basketlock``), editable from the
+    # OPEN tile; None when the close has no euro target or nothing was valued.
+    basket_target = bool(group_book and getattr(group_book, "basket_target", False))
+    kpis["basket_target_euro"] = group_book.gate_euro if basket_target else None
+    kpis["basket_target_manual"] = bool(
+        basket_target and getattr(group_book, "target_manual", False)
+    )
 
     kpis["all_epics_count"] = len(all_epics)
     kpis["epic_kpi_color"] = epic_kpi_color
@@ -799,9 +819,16 @@ async def _gather_dashboard_state(request: Request) -> dict:
         banked_by_epic[p.epic] = banked_by_epic.get(p.epic, 0.0) + float(p.euro or 0)
     open_epics_now = {p.epic for p in open_positions}
 
+    # Next close of the market behind every open position — the last moment the
+    # position can still be closed or its stop lifted today.
+    market_close = {
+        epic: _market_close_view(scheduler, buffer, epic) for epic in open_epics_now
+    }
+
     for entry in market_summary:
         epic_row = epic_db_map.get(entry["epic"])
         entry["name"] = (epic_row.description or "—") if epic_row else "—"
+        entry["market_close"] = market_close.get(entry["epic"])
         entry["followed"] = (
             entry["epic"] in banked_by_epic and entry["epic"] not in open_epics_now
         )
@@ -819,6 +846,8 @@ async def _gather_dashboard_state(request: Request) -> dict:
         "queue_pending_tasks": queue_pending_tasks,
         "queue_errors": queue_errors,
         "open_positions": open_positions,
+        # epic -> next-close view (None when unknown), open positions only.
+        "market_close": market_close,
         "closed_positions": closed_positions,
         "day_records": day_records,
         "bot_paused": scheduler.is_paused if scheduler else None,
@@ -845,6 +874,209 @@ async def _gather_dashboard_state(request: Request) -> dict:
         "startup_error": getattr(request.app.state, "startup_error", None),
         "connecting": getattr(request.app.state, "connecting", False),
     }
+
+
+# Tooltip of a market neither IG's published hours nor the candles say anything of.
+MARKET_CLOSE_UNKNOWN = (
+    "No trading hours known for this market: it is not in the published-hours "
+    "file (config/market_hours.json) and its candle history shows no recurring "
+    "close."
+)
+# Minutes before the close at which the countdown turns amber, then red.
+_CLOSE_SOON_MINUTES = 60
+_CLOSE_IMMINENT_MINUTES = 15
+# A market that reopens within this many minutes only pauses; a close further
+# than a day away means the market trades through the night.
+_PAUSE_MAX_MINUTES = 240
+_ALL_NIGHT_MINUTES = 24 * 60
+_TONE_QUIET = "#94a3b8"
+_TONE_SOON = "#f59e0b"
+_TONE_ALERT = "#ef4444"
+
+
+def _fmt_countdown(minutes: int) -> str:
+    """Format a number of minutes as ``12 min`` or ``1h05``."""
+    if minutes < 60:
+        return f"{minutes} min"
+    return f"{minutes // 60}h{minutes % 60:02d}"
+
+
+def _countdown_tone(minutes: int) -> str:
+    """Grey, then amber within the hour, then red within the last 15 minutes."""
+    if minutes <= _CLOSE_IMMINENT_MINUTES:
+        return _TONE_ALERT
+    if minutes <= _CLOSE_SOON_MINUTES:
+        return _TONE_SOON
+    return _TONE_QUIET
+
+
+def _paris_clock(moment: datetime, now: datetime) -> str:
+    """``HH:MM`` on the Paris clock, prefixed by the weekday when not today."""
+    local = moment.astimezone(_PARIS)
+    day = "" if local.date() == now.astimezone(_PARIS).date() else "%a "
+    return local.strftime(f"{day}%H:%M")
+
+
+def _learned_closes_text(hours: SessionHours | None, epic: str, now: datetime) -> str:
+    """The closes learned from candles, as Paris ``HH:MM`` (empty when none)."""
+    if hours is None:
+        return ""
+    return ", ".join(
+        close.on(now).astimezone(_PARIS).strftime("%H:%M")
+        + (" (pause)" if close.is_pause else "")
+        for close in hours.closes(epic)
+    )
+
+
+def _published_close_view(
+    schedule: MarketSchedule, as_of: date | None, observed: str, now: datetime
+) -> dict:
+    """The market-close view of a market whose hours IG publishes."""
+    status = schedule.status(now)
+    title = (
+        f"IG published hours (Paris time, as printed on {as_of}): "
+        f"{schedule.label}. Holidays and early closes are not included."
+    )
+    if observed:
+        title += f" Candles of this market stop at {observed}."
+    view = {
+        "source": "published",
+        "closed": not status.is_open,
+        "minutes": None,
+        "pause": False,
+        "at": status.closes_at.isoformat() if status.closes_at else None,
+        "title": title,
+    }
+    if not status.is_open:
+        opens = (
+            f" · opens {_paris_clock(status.opens_at, now)}" if status.opens_at else ""
+        )
+        return {**view, "lead": "Market", "text": f"closed{opens}", "tone": _TONE_ALERT}
+    if status.closes_at is None:
+        return {
+            **view,
+            "lead": "Open",
+            "text": "24h · never closes",
+            "tone": _TONE_QUIET,
+        }
+    minutes = max(0, int((status.closes_at - now).total_seconds() // 60))
+    closes = _paris_clock(status.closes_at, now)
+    if minutes > _ALL_NIGHT_MINUTES:
+        # No close tonight: the position can be managed through the night.
+        return {
+            **view,
+            "minutes": minutes,
+            "lead": "Open",
+            "text": f"24h · closes {closes}",
+            "tone": _TONE_QUIET,
+        }
+    pause_minutes = status.pause_minutes
+    is_pause = pause_minutes is not None and pause_minutes <= _PAUSE_MAX_MINUTES
+    pause = (
+        f" (pause → {status.opens_at.astimezone(_PARIS).strftime('%H:%M')})"
+        if is_pause and status.opens_at is not None
+        else ""
+    )
+    return {
+        **view,
+        "minutes": minutes,
+        "pause": is_pause,
+        "lead": "Closes",
+        "text": f"{closes}{pause} · in {_fmt_countdown(minutes)}",
+        "tone": _countdown_tone(minutes),
+    }
+
+
+def _learned_close_view(
+    hours: SessionHours, buffer, epic: str, now: datetime
+) -> dict | None:
+    """The market-close view of a market known only by its candle history."""
+    buf = buffer.get(epic) if buffer is not None else None
+    last = buf.last if buf else None
+    status = hours.status(
+        epic, now=now, last_quote=last.timestamp if last is not None else None
+    )
+    if status is None:
+        return None
+    title = (
+        f"Market closes (Paris time): {_learned_closes_text(hours, epic, now)}. "
+        f"Learned from {status.session.days_seen} days of this market's candles — "
+        "IG publishes no hours for it, so treat it as a habit, not a guarantee."
+    )
+    view = {
+        "source": "learned",
+        "at": status.next_close.isoformat(),
+        "title": title,
+    }
+    if status.closed_since is not None:
+        return {
+            **view,
+            "closed": True,
+            "minutes": None,
+            "pause": False,
+            "lead": "Market",
+            "text": f"closed since {_paris_clock(status.closed_since, now)}",
+            "tone": _TONE_ALERT,
+        }
+    minutes = max(0, int((status.next_close - now).total_seconds() // 60))
+    pause = " (pause)" if status.session.is_pause else ""
+    return {
+        **view,
+        "closed": False,
+        "minutes": minutes,
+        "pause": status.session.is_pause,
+        "lead": "Closes",
+        "text": (
+            f"{_paris_clock(status.next_close, now)}{pause}"
+            f" · in {_fmt_countdown(minutes)}"
+        ),
+        "tone": _countdown_tone(minutes),
+    }
+
+
+def _market_close_view(
+    scheduler, buffer, epic: str, now: datetime | None = None
+) -> dict | None:
+    """What the dashboard says about the next close of ``epic``'s market.
+
+    Answers "until when can I still close or lift my stop". Two sources, in
+    order:
+
+    1. the trading hours **IG publishes** (:mod:`src.markets.market_hours`) —
+       exact sessions, so the view also knows a market is closed right now and
+       when it reopens;
+    2. failing that, the closes **learned** from the candle history
+       (:mod:`src.markets.session_hours`), for the markets IG's pages do not
+       list.
+
+    Read from memory only (the two tables and the price buffer): no IG call,
+    never the API queue. Times are on the Paris wall clock, like every other
+    time on the dashboard.
+
+    Returns None when neither source knows the epic. Otherwise a dict with the
+    ready-to-print ``text``, the word that introduces it on the chart badge
+    (``lead``), its ``tone`` colour, a ``title`` naming the source, and the raw
+    ``source`` / ``closed`` / ``minutes`` / ``pause`` / ``at`` (ISO UTC) facts.
+    """
+    if not scheduler:
+        return None
+    now = now or datetime.now(UTC)
+    learned = getattr(scheduler, "session_hours", None)
+    if not isinstance(learned, SessionHours):
+        learned = None
+    published = getattr(scheduler, "market_hours", None)
+    if isinstance(published, MarketHours):
+        schedule = published.schedule(epic)
+        if schedule is not None:
+            return _published_close_view(
+                schedule,
+                published.as_of,
+                _learned_closes_text(learned, epic, now),
+                now,
+            )
+    if learned is None:
+        return None
+    return _learned_close_view(learned, buffer, epic, now)
 
 
 def _bid_pct(bid: float, low: float, high: float) -> float:

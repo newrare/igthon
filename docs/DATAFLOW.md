@@ -42,6 +42,7 @@ _CandleListener.onItemUpdate            (feed/streaming.py)
       │  one Candle per epic per minute, arriving at ~T+0s of the next minute
       ▼
 IGStreamingClient.on_candle
+      │  brought back to the dealing scale (see below)
       ├──▶ PriceBuffer.append_candles    (in-memory, hot path)
       ├──▶ CandleStore.save              (DB `candle` table, durable)
       └──▶ registered candle listeners   (see §5 — triggers evaluation)
@@ -57,6 +58,16 @@ Consequences worth stating explicitly, because they are counter-intuitive:
 - The REST `/prices/{epic}/MINUTE` endpoint is a **seed/fallback only** (first
   start, or a gap in the feed). It returns the same 1-minute candles and consumes
   the IG historical-data allowance, which is why the feed is preferred.
+- **The feed does not quote every market on the dealing scale.** Some arrive in
+  points — the dealing price times the instrument's scaling factor (GBP/USD at
+  13098.7 for 1.30987) — and a few the other way round (ICE natural gas at 216
+  for 2163). Which ones is not stable: on 2026-11-06 the demo feed switched
+  every `CS.D.*.CFD.IP` pair, spot silver and three commodities. Every REST level
+  (snapshot, order, stop, confirm) stays on the dealing scale, so a stop computed
+  from such candles is refused by the broker. `on_candle` therefore measures each
+  candle against the REST snapshot bid the scheduler hands over at every tradable
+  refresh (`set_reference_prices`) and divides it by the power of ten that
+  separates them, before the buffer and the DB see it.
 
 ______________________________________________________________________
 
@@ -192,6 +203,22 @@ of them is obvious from the call site.
    open and persisted; the profit trigger is derived (`2 × margin − zero`). They
    must not be recomputed per cycle, or the dead band drifts as ATR breathes.
 1. **Buffer capacity bounds every lookback.** See §3.
+1. **Candles are on the dealing scale.** The buffer and the `candle` table hold
+   prices an order can be placed at. The streaming client rescales what the feed
+   quotes otherwise and drops a candle it cannot check (no snapshot yet and an
+   empty buffer, in the seconds after a cold start; the scheduler then fetches the
+   missing snapshots). A rehydrated buffer is rescaled candle by candle
+   (`_buffers_to_dealing_scale`), and `open_position` refuses an order whose
+   buffer price is a power of ten away from IG's own snapshot. Rows stored on the
+   feed's scale between 2026-11-06 and 2026-11-20 are rewritten by
+   `make rescale ARGS="--apply"`, bot stopped.
+1. **A buffer only rolls while its market is streamed.** The watched list moves
+   with the risk tier; a market that leaves it keeps its candles as they were and
+   still holds them when it comes back the next morning. `_drop_outdated_buffers`
+   drops the candles that precede a silence longer than the window, and the rolling
+   selector only ranks buffers that printed in the last ten minutes
+   (`_is_live_buffer`). Without both, a strategy that reads the candle clock
+   (`open_basket`'s 10:00 window) acts on yesterday at 08:00.
 
 ______________________________________________________________________
 

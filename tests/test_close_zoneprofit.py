@@ -758,6 +758,16 @@ class TestBasketGroupClose:
         assert member.euro_risk == 80.0
         assert member.sign == -1.0
         assert member.current_price == 100.5  # a short closes at the offer
+        assert member.target_override is None
+
+    def test_member_carries_the_manual_target(self):
+        buf = _buffer([100.0] * 20, spread=0.5)
+        pos = _position(
+            id=7, level_open=99.0, euro_per_point=2.0, basket_target_euro=10
+        )
+        member = self._basket().group_member(pos, 100.0, buf)
+        assert member.target_override == 10.0
+        assert self._basket().has_basket_target
         assert member.noise == 0.0
 
     def test_explain_group_counts_the_banked_day(self):
@@ -802,3 +812,241 @@ class TestBasketGroupClose:
         )
 
         assert decision.action == ACTION_HOLD
+
+
+class TestBasketLock:
+    """``CLOSE_ZONESTART=basketlock``: per-leg closes and stops from the pre-pass."""
+
+    @staticmethod
+    def _lock():
+        return get_close_profile(
+            _settings(
+                stop_strategy="stop_far",
+                close_zonestart="basketlock",
+                close_zoneprofit="basket",
+            )
+        )
+
+    def test_is_group_aware(self):
+        assert self._lock().is_group_aware
+
+    def test_member_carries_a_noise_band_and_an_execution_slip(self):
+        # A choppy series: the adverse-tick band is what the tight stop steps back.
+        buf = _buffer([100.0, 99.0] * 15, spread=0.5)
+        pos = _position(
+            id=7,
+            level_open=101.0,
+            level_follower=60.0,
+            euro_per_point=2.0,
+            euro_stop=80.0,
+            min_stop_distance=0.2,
+        )
+
+        member = self._lock().group_member(pos, 99.0, buf)
+
+        assert member.euro_risk == 80.0
+        assert member.noise > 0.2
+        # Half the follower→broker gap: one spread plus the cushion.
+        assert member.exec_slip == pytest.approx(0.5 * (0.5 + member.noise))
+
+    def test_explain_group_latches_the_bank_mode_from_the_day_book(self):
+        from src.exit.zones.base import DayBook
+
+        buf = _buffer([100.0, 99.0] * 15)
+        pos = _position(
+            id=1,
+            level_open=100.0,
+            level_follower=98.0,
+            euro_per_point=1.0,
+            euro_stop=80.0,
+        )
+        prof = self._lock()
+        members = [prof.group_member(pos, 100.5, buf)]
+        now = datetime(2026, 11, 20, 10, 30, tzinfo=UTC)
+
+        report = prof.explain_group(
+            members, now=now, day_book=DayBook.from_closes([("basket_bank", 30.0)])
+        )
+
+        assert report.phase == "bank"
+        assert report.close_plan == {1: "basket_recover"}
+
+    def test_group_tighten_moves_the_stop_in_the_underwater_zone(self):
+        buf = _buffer([8000.0 - i for i in range(40)])
+        pos = _position(level_open=8050.0, level_zero=8050.0, level_follower=7700.0)
+
+        decision = self._lock().evaluate(
+            pos,
+            current_bid=7961.0,
+            buf=buf,
+            is_close_hour=False,
+            group_tighten=7950.0,
+        )
+
+        assert decision.action == ACTION_UPDATE_STOP
+        assert decision.new_stop_level == 7950.0
+
+    def test_a_leg_close_closes_that_leg(self):
+        buf = _buffer([8000.0 + i for i in range(40)])
+        pos = _position(level_open=7900.0, level_zero=7900.0, level_follower=7800.0)
+
+        decision = self._lock().evaluate(
+            pos,
+            current_bid=8039.0,
+            buf=buf,
+            is_close_hour=False,
+            group_close="basket_bank",
+        )
+
+        assert decision.action == ACTION_CLOSE
+        assert decision.reason == "basket_bank"
+
+
+class TestBasketGuard:
+    """``CLOSE_ZONESTART=basketguard``: what the limiter is told about a leg."""
+
+    @staticmethod
+    def _guard(**overrides):
+        return get_close_profile(
+            _settings(
+                stop_strategy="stop_far",
+                close_zonestart="basketguard",
+                close_zoneprofit="basket",
+                **overrides,
+            )
+        )
+
+    @staticmethod
+    def _leg(**overrides):
+        # Opened at 10:02 Paris (09:02 UTC) on a winter day, stop 40 points away.
+        base = {
+            "id": 7,
+            "date": date(2026, 12, 3),
+            "time_open": time(9, 2),
+            "direction": "BUY",
+            "level_open": 100.0,
+            "level_zero": 100.0,
+            "level_loose": 59.5,
+            "pip_spread": 0.5,
+            "level_follower": 59.5,
+            "euro_per_point": 2.0,
+            "euro_stop": 80.0,
+            "euro_min": -22.5,
+            "euro_max": 4.0,
+            "reason_open": "auto",
+            "basket_guard": None,
+            "basket_guard_stop": None,
+        }
+        base.update(overrides)
+        return _position(**base)
+
+    def test_is_group_aware_with_a_book_target(self):
+        prof = self._guard()
+
+        assert prof.is_group_aware
+        assert prof.has_basket_target
+
+    def test_member_carries_what_the_leg_is_judged_on(self):
+        buf = _buffer([100.0, 99.0] * 15, spread=0.5)
+
+        member = self._guard().group_member(self._leg(), 99.0, buf, trend=-0.02)
+
+        assert member.open_stop_distance == pytest.approx(40.0)
+        assert member.euro_min == -22.5
+        assert member.euro_max == 4.0
+        assert member.opened_at == datetime(2026, 12, 3, 9, 2, tzinfo=UTC)
+        assert member.trend == -0.02
+        assert member.guard is None
+        # Still a ``basketlock`` member: the tight stop needs its noise band.
+        assert member.noise > 0
+
+    def test_member_carries_the_decision_already_taken(self):
+        buf = _buffer([100.0, 99.0] * 15)
+
+        leg = self._leg(basket_guard="stop", basket_guard_stop=87.5)
+
+        member = self._guard().group_member(leg, 99.0, buf)
+
+        assert member.guard == "stop"
+        assert member.guard_stop == 87.5
+        assert member.trend is None
+
+    def test_an_adopted_position_is_never_judged(self):
+        # Opened outside the bot: its stop is the user's, not eight ATR15.
+        buf = _buffer([100.0, 99.0] * 15)
+        prof = self._guard()
+        adopted = self._leg(reason_open="adopted")
+        now = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
+
+        member = prof.group_member(adopted, 90.0, buf, trend=-0.02)
+        report = prof.explain_group([member], now=now)
+
+        assert member.opened_at is None
+        assert not prof.wants_trend(adopted, now)
+        assert report.guard_marks == {}
+        assert report.plan == {} and report.close_plan == {}
+
+    def test_the_trend_is_wanted_only_for_a_leg_about_to_be_judged(self):
+        prof = self._guard()
+        before = datetime(2026, 12, 3, 11, 59, tzinfo=UTC)  # 12:59 Paris
+        after = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)  # 13:00 Paris
+
+        assert not prof.wants_trend(self._leg(), before)
+        assert prof.wants_trend(self._leg(), after)
+        assert not prof.wants_trend(self._leg(basket_guard="stop"), after)
+
+    def test_the_switch_hour_is_read_from_the_settings(self):
+        prof = self._guard(basket_guard_switch="14:00")
+        at_13 = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
+        at_14 = datetime(2026, 12, 3, 13, 0, tzinfo=UTC)
+
+        assert not prof.wants_trend(self._leg(), at_13)
+        assert prof.wants_trend(self._leg(), at_14)
+
+    def test_the_trend_lookup_is_the_instants_and_a_tolerance(self):
+        now = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
+
+        recent, earlier, tolerance = self._guard().trend_lookup(now)
+
+        assert recent == datetime(2026, 12, 3, 9, 0, tzinfo=UTC)
+        assert earlier[0] == datetime(2026, 11, 26, 9, 0, tzinfo=UTC)
+        assert len(earlier) == 3
+        assert tolerance == timedelta(minutes=30)
+        assert self._guard().market_trend(102.0, 100.0) == pytest.approx(0.02)
+
+    def test_other_profiles_read_no_trend(self):
+        prof = TestBasketLock._lock()
+        now = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
+
+        assert not prof.wants_trend(self._leg(), now)
+        assert prof.trend_lookup(now) is None
+        assert prof.market_trend(102.0, 100.0) is None
+
+    def test_explain_group_judges_the_leg_at_the_switch_hour(self):
+        buf = _buffer([100.0, 99.0] * 15)
+        prof = self._guard()
+        # −1 point now (−0.2 ATR), low −22.5 € = −11.25 points (−2.25 ATR).
+        members = [prof.group_member(self._leg(), 99.0, buf)]
+        now = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
+
+        report = prof.explain_group(members, now=now)
+
+        assert report.guard_marks == {7: "stop"}
+        # 0.25 ATR (1.25 points) under the low at 88.75.
+        assert report.plan == {7: pytest.approx(87.5)}
+        assert report.guard_stops == {7: pytest.approx(87.5)}
+
+    def test_a_guard_close_closes_that_leg(self):
+        buf = _buffer([8000.0 - i for i in range(40)])
+        pos = _position(level_open=8050.0, level_zero=8050.0, level_follower=7700.0)
+
+        decision = self._guard().evaluate(
+            pos,
+            current_bid=7961.0,
+            buf=buf,
+            is_close_hour=False,
+            group_close="basket_guard",
+        )
+
+        assert decision.action == ACTION_CLOSE
+        assert decision.reason == "basket_guard"

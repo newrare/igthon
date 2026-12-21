@@ -40,6 +40,26 @@ class IGAPIError(httpx.HTTPStatusError):
         self.ig_error_code = ig_error_code
 
 
+def is_network_error(exc: BaseException) -> bool:
+    """Whether ``exc`` means the request never got an HTTP answer.
+
+    DNS failure, refused or reset connection, timeout: the host has no route to
+    IG (laptop resuming from sleep, Wi-Fi change, outage). It says nothing about
+    the call itself, so callers report it as a connectivity condition rather
+    than as a failure of what they were doing.
+    """
+    return isinstance(exc, httpx.TransportError)
+
+
+def describe_error(exc: BaseException) -> str:
+    """``str(exc)``, or the exception class when its message is empty.
+
+    Several transport errors (``httpx.ReadError``, ``httpx.ReadTimeout``) carry
+    no message, which left log lines ending on a bare colon.
+    """
+    return str(exc) or type(exc).__name__
+
+
 # Known IG error codes mapped to short human-readable hints (legacy; full
 # translations live in api_error_log.IG_ERROR_TRANSLATIONS).
 _IG_ERROR_HINTS: dict[str, str] = {

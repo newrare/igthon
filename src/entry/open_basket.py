@@ -7,9 +7,10 @@ allows, open them together behind a far stop (``stop_far``) and let the
 — with a review notification at 11:00 when the morning did not pay, and a
 close alert at 17:30 if it is still open (the clock never closes it).
 
-The basket is a **ranking, never a pass/fail test**: as long as three markets
-can be scored, three are opened. The preferences below decide the order, not
-whether the basket happens.
+The basket is a **ranking, not a pass/fail test on the move**: as long as three
+markets can be scored, three are opened. The preferences below decide the order,
+not whether the basket happens. The one hard refusal is the cost (rule 2): a
+market whose spread is too large to be earned back is not a candidate at all.
 
 1. **Score the morning** — :meth:`evaluate` reads the epic's candles since
    :attr:`morning_start` and scores the move by ``ER × |move| / ATR15``: the
@@ -17,22 +18,38 @@ whether the basket happens.
    morning open, in quarter-hour ATRs. A large *and* clean move ranks first; the
    side follows the move (BUY a rising morning, SELL a falling one). Outside the
    :attr:`open_start`–:attr:`open_end` window every epic stays flat.
-2. **Cheap markets first** — a market whose spread is at most
-   :attr:`max_spread_atr` quarter-hour ATRs (the measured variant) is preferred;
-   a dearer one is only taken when there are not enough cheap ones.
-3. **Variety first** — :meth:`filter_ranked` fills the basket with one market
-   per asset class (index, forex, energy, agri, metal) before taking a second of
-   any class, and never takes two markets sharing an exposure
-   (:mod:`src.core.exposure`: a currency, an index region, a commodity
-   underlying) — EUR/JPY and EUR/GBP bought together are one bet on the euro.
-   On top, the morning one-minute returns must correlate at most
-   :attr:`max_abs_correlation` (absolute) with every market kept, relaxed to
-   :attr:`fallback_abs_correlation` only to fill a short basket. A hedge (two
-   correlated markets traded opposite ways) is as unwelcome as a duplicate.
-4. **Settled pool** — :meth:`filter_ranked` keeps nothing on the first
+2. **Cheap markets first, expensive ones never** — a market whose spread is at
+   most :attr:`max_spread_atr` quarter-hour ATRs (the measured variant) is
+   preferred; a dearer one is only taken when there are not enough cheap ones.
+   Above :attr:`max_candidate_spread_atr` the market is not scored at all, not
+   even as a spare: the book closes around one ATR15 of gain, so a leg that
+   starts more than one ATR15 under water is closed at a loss even when its
+   side was right (2026-12-14: Crypto 10 sold, spread 2.6 ATR15, the market fell
+   21 points and the leg lost 55 EUR on its 80-point spread).
+3. **Variety first** — :meth:`next_pick` fills the basket one market at a
+   time, each graded against the markets already in it
+   (:func:`~src.core.exposure.relation`). Two markets that are the *same* bet
+   are never taken together: a shared currency, two indices, two metals, two
+   energies. A new asset class with no known link comes first; an index beside
+   a metal, or gold beside a dollar pair, only when nothing better is left; a
+   second currency pair or a second agricultural market only when no other
+   class has anything left. On top, the morning one-minute returns must
+   correlate at most :attr:`max_abs_correlation` (absolute) with every market
+   kept, relaxed to :attr:`fallback_abs_correlation` only to fill a short
+   basket. A hedge (two correlated markets traded opposite ways) is as
+   unwelcome as a duplicate.
+4. **Three, as far as the day allows** — the scheduler asks :meth:`next_pick`
+   again after every order, so a market the broker or a gate refuses is replaced
+   by the best one that still fits the two others.
+5. **Equal weights** — :meth:`filter_by_risk` prices every candidate in euros
+   (its far stop at the minimum deal size) and sets the quantity multiplier
+   that brings the leg to :attr:`leg_risk_eur`. A market that already costs
+   more than :attr:`max_leg_risk_ratio` times that at the minimum size cannot
+   be matched by the others and is left out.
+6. **Settled pool** — :meth:`filter_ranked` keeps nothing on the first
    in-window candle (:attr:`settle_minutes`): the 10:00 candle wave is still
    landing at that tick, so the ranking would only see the first few markets.
-5. **One series a day** — ``require_flat_book`` opens the three in one pass and
+7. **One series a day** — ``require_flat_book`` opens the three in one pass and
    ``one_series_per_day`` keeps the selector shut for the rest of the day once
    anything has been opened, so a basket closed at 10:05 is not followed by a
    second one at 10:06.
@@ -47,8 +64,9 @@ one-minute ATR stands in.
    **Not an edge.** Measured on the daily-basket replay (2026-10-23, W24–W42,
    54 usable days): no selection of this kind beats a coin flip on the same
    three markets (best z = +1.61 over 96 variants). Closing the book at +1 ATR15
-   gave +0.14 ATR15 per day, not significant. The replay only kept days with
-   three cheap unrelated markets; the fallbacks above are not measured.
+   gave +0.14 ATR15 per day, not significant. The variety and weight rules
+   were replayed on 2026-11-20 against the previous selection: no measurable
+   difference in the result (see the strategy document).
 
 Documented in ``docs/strategies/open_basket.md``.
 """
@@ -56,11 +74,12 @@ Documented in ``docs/strategies/open_basket.md``.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from src.core.exposure import exposure_of
+from src.core.exposure import ALIKE, LINKED, SAME, UNRELATED, exposure_of, relation
 from src.core.indicators import efficiency_ratio, estimated_timeframe_atr
 from src.core.similarity import shape_correlation, shape_signature
 from src.entry.base import EntryIntent, EntryStrategy
@@ -92,6 +111,9 @@ class OpenBasket(EntryStrategy):
     # A ranking of three needs a pool several times that size to choose from.
     min_participation_ratio = 0.5
     min_participation_count = 10
+    # Opt into the money-side hook (:meth:`filter_by_risk`): the scheduler prices
+    # every candidate's far stop in euros, which is what the weights are set on.
+    uses_risk_ladder = True
 
     # --- Timing (Europe/Paris wall clock) ------------------------------------
     open_start: time = time(10, 0)  # first minute the basket may open
@@ -111,11 +133,43 @@ class OpenBasket(EntryStrategy):
     bar_minutes: int = FAR_STOP_BAR_MINUTES  # ATR15: the unit of the whole idea
     atr_period: int = 14
     max_spread_atr: float = 0.25  # preferred spread ceiling, in quarter-hour ATRs
+    # Hard ceiling: above it the market is not a candidate, whatever its score
+    # and however few markets are left. Variety is read before cost in
+    # :meth:`next_pick`, so without it the dearest market of the day joins the
+    # basket as soon as the cheap ones are the same bet as a leg already taken.
+    max_candidate_spread_atr: float = 1.0
 
-    # --- Independence (see :meth:`filter_ranked`) ----------------------------
-    max_abs_correlation: float = 0.3  # first pass: unrelated
-    fallback_abs_correlation: float = 0.6  # second pass, only to fill the basket
+    # --- Independence (see :meth:`next_pick`) --------------------------------
+    max_abs_correlation: float = 0.3  # first passes: unrelated
+    fallback_abs_correlation: float = 0.6  # last pass, only to fill the basket
     correlation_min_overlap: int = 30  # shared minutes for a correlation to count
+    max_skip_lines: int = 5  # "skipping" log lines per pick, best-placed first
+
+    # --- Weight (see :meth:`filter_by_risk`) ---------------------------------
+    # Euro risk each leg is brought to, measured at its far stop. Three legs at
+    # 400 € carry what the live baskets carried on average at the minimum deal
+    # size (1 174 € over the twelve three-leg days of 2026-10-23 → 11-20), split
+    # evenly instead of 48 € on gold beside 980 € on USD/JPY.
+    leg_risk_eur: float = 400.0
+    # A leg can only be scaled up, by whole multiples of the minimum deal size:
+    # a market already above this multiple of ``leg_risk_eur`` at the minimum
+    # size would weigh more than the two others whatever they do. 1.5 is the
+    # rounding band: every leg kept ends between 2/3 and 3/2 of the target.
+    max_leg_risk_ratio: float = 1.5
+    # Largest multiple of the minimum deal size a leg may take. Gold needs 8 at
+    # its usual 50 € of risk; a market asking for more than this is either too
+    # small to matter or priced wrong, and is left out rather than dealt large.
+    max_size_multiple: int = 12
+
+    @property
+    def max_position_risk_eur(self) -> float:
+        """Order-time ceiling: twice the target, spread and cushion included.
+
+        A leg is chosen at up to 1.5 times :attr:`leg_risk_eur` on an estimate
+        that leaves out the spread and the broker cushion; the order itself is
+        refused by the execution layer above this figure.
+        """
+        return 2.0 * self.leg_risk_eur
 
     @property
     def warmup(self) -> int:
@@ -180,6 +234,16 @@ class OpenBasket(EntryStrategy):
         if atr15 <= 0 or last.bid_close <= 0 or last.spread <= 0:
             return None  # no volatility or no price: no stop can be sized
 
+        cost = last.spread / atr15
+        if cost > self.max_candidate_spread_atr:
+            logger.debug(
+                "Basket %s rejected: spread %.2f ATR15 > %.2f",
+                epic,
+                cost,
+                self.max_candidate_spread_atr,
+            )
+            return None  # the spread alone outweighs the book target
+
         bids = [c.bid_close for c in morning]
         move = (last.bid_close - morning[0].bid_open) / atr15
         if move == 0:
@@ -195,7 +259,7 @@ class OpenBasket(EntryStrategy):
             score,
             er,
             move,
-            last.spread / atr15,
+            cost,
             len(morning),
         )
         return EntryIntent(epic=epic, direction=direction, score=score)
@@ -203,30 +267,14 @@ class OpenBasket(EntryStrategy):
     def filter_ranked(
         self, ranked: list[tuple[EntryIntent, EpicBuffer]]
     ) -> list[tuple[EntryIntent, EpicBuffer]]:
-        """Order the ranking into the basket: varied first, then cheap, then score.
+        """Order the ranking for the basket: cheap markets first, then score.
 
         ``ranked`` arrives best score first. Cheap markets (:meth:`is_cheap`) are
-        moved ahead of dear ones, each group keeping its score order. The basket
-        is then filled greedily in three passes over that order, each one only
-        consulted while the basket is still short:
-
-        1. **variety** — a new asset class, no exposure shared with a kept market
-           (:func:`~src.core.exposure.exposure_of`: a currency, an index region, a
-           commodity underlying) and morning returns correlated at most
-           :attr:`max_abs_correlation`;
-        2. same, but an asset class already in the basket is allowed;
-        3. same, with the correlation allowed up to
-           :attr:`fallback_abs_correlation`.
-
-        A market sharing an exposure with a kept one is **never** taken: two
-        pairs carrying the euro are one bet on the euro, however their morning
-        curves happened to correlate. Everything accepted is returned in pass
-        order, so the scheduler still has spares when a shared open gate refuses
-        one.
-
-        A candidate whose morning cannot be turned into a signature, or a pair
-        that cannot be compared, counts as uncorrelated: a data gap must not
-        shrink the basket.
+        moved ahead of dear ones, each group keeping its score order. Nothing is
+        dropped here: which three are opened is decided one order at a time by
+        :meth:`next_pick`, so every candidate stays available as a spare. (A
+        market above :attr:`max_candidate_spread_atr` never reaches this point:
+        :meth:`evaluate` does not score it.)
 
         Nothing is kept while the newest candidate candle is still within
         :attr:`settle_minutes` of :attr:`open_start` (:meth:`is_settled`): the
@@ -242,68 +290,193 @@ class OpenBasket(EntryStrategy):
             return []
         cheap = [item for item in ranked if self.is_cheap(item[1])]
         dear = [item for item in ranked if not self.is_cheap(item[1])]
-        ordered = cheap + dear
-        signatures = {
-            id(item): shape_signature(item[0].epic, morning, len(morning))
-            for item in ordered
-            if (morning := self._morning(list(item[1].candles)))
-        }
-        exposures = {id(item): exposure_of(item[0].epic) for item in ordered}
-
-        kept: list[tuple[EntryIntent, EpicBuffer]] = []
-
-        def refusal(item, *, new_class: bool, ceiling: float) -> str | None:
-            mine = exposures[id(item)]
-            for other in kept:
-                theirs = exposures[id(other)]
-                if mine.shares_exposure(theirs):
-                    shared = ", ".join(sorted(mine.tags & theirs.tags))
-                    return f"same exposure as {other[0].epic} ({shared})"
-                if new_class and mine.asset_class == theirs.asset_class:
-                    return f"same asset class as {other[0].epic}"
-                a, b = signatures.get(id(item)), signatures.get(id(other))
-                if a is None or b is None:
-                    continue
-                corr = shape_correlation(a, b, min_overlap=self.correlation_min_overlap)
-                if corr is not None and abs(corr) > ceiling:
-                    return f"morning correlated with {other[0].epic} ({corr:.2f})"
-            return None
-
-        passes = (
-            (True, self.max_abs_correlation),
-            (False, self.max_abs_correlation),
-            (False, self.fallback_abs_correlation),
-        )
-        why: dict[int, str] = {}
-        for new_class, ceiling in passes:
-            if len(kept) >= self.concurrent_positions:
-                break
-            for item in ordered:
-                if any(item is k for k in kept):
-                    continue
-                reason = refusal(item, new_class=new_class, ceiling=ceiling)
-                if reason is None:
-                    kept.append(item)
-                    why.pop(id(item), None)
-                else:
-                    why[id(item)] = reason
-
-        chosen = kept[: self.concurrent_positions]
-        for item in ordered[: 2 * self.concurrent_positions]:
-            if id(item) in why:
-                logger.info("Basket: skipping %s — %s", item[0].epic, why[id(item)])
-        dear_ids = {id(item) for item in dear}
-        dear_taken = sum(id(item) in dear_ids for item in chosen)
         logger.info(
-            "Basket ranking: %d candidate(s), %d cheap (spread ≤ %.2f ATR15); "
-            "basket %s%s",
+            "Basket ranking: %d candidate(s), %d cheap (spread ≤ %.2f ATR15)",
             len(ranked),
             len(cheap),
             self.max_spread_atr,
-            ", ".join(
-                f"{item[0].epic} ({exposures[id(item)].asset_class})" for item in chosen
-            )
-            or "—",
-            f" — {dear_taken} above the spread preference" if dear_taken else "",
         )
+        return cheap + dear
+
+    def filter_by_risk(
+        self,
+        ranked: list[tuple[EntryIntent, EpicBuffer]],
+        *,
+        risks: Mapping[str, float | None],
+        realised_today: float,
+    ) -> list[tuple[EntryIntent, EpicBuffer]]:
+        """Weigh every candidate: equal euro risk per leg, or left out.
+
+        ``risks`` gives each candidate's euro loss at its far stop for one
+        minimum deal size. The leg is brought to :attr:`leg_risk_eur` by a whole
+        quantity multiplier (``EntryIntent.size_hint``), the nearest one, never
+        below one. Two kinds of candidate are dropped, because no multiplier can
+        put them level with the others:
+
+        - a market whose risk is unknown (it cannot be weighed);
+        - a market above :attr:`max_leg_risk_ratio` × :attr:`leg_risk_eur` at the
+          minimum size — it can only be scaled up;
+        - a market that would need more than :attr:`max_size_multiple` minimum
+          sizes — an estimate that small is not one to multiply on.
+
+        Every leg kept therefore weighs between 2/3 and 3/2 of the target. The
+        order of ``ranked`` is preserved; ``realised_today`` is not used (the
+        basket does not escalate with the day's gains).
+        """
+        ceiling = self.max_leg_risk_ratio * self.leg_risk_eur
+        kept: list[tuple[EntryIntent, EpicBuffer]] = []
+        for item in ranked:
+            intent = item[0]
+            risk = risks.get(intent.epic)
+            if not risk or risk <= 0:
+                logger.info("Basket: skipping %s — euro risk unknown", intent.epic)
+                continue
+            if risk > ceiling:
+                logger.info(
+                    "Basket: skipping %s — %.0f € at the minimum size, above the "
+                    "%.0f € a leg may weigh",
+                    intent.epic,
+                    risk,
+                    ceiling,
+                )
+                continue
+            multiple = max(1, round(self.leg_risk_eur / risk))
+            if multiple > self.max_size_multiple:
+                logger.info(
+                    "Basket: skipping %s — %.0f € at the minimum size would need "
+                    "x%d, above the x%d a leg may take",
+                    intent.epic,
+                    risk,
+                    multiple,
+                    self.max_size_multiple,
+                )
+                continue
+            intent.size_hint = float(multiple)
+            kept.append(item)
         return kept
+
+    def _refusal(
+        self,
+        item: tuple[EntryIntent, EpicBuffer],
+        taken: list[tuple[EntryIntent, EpicBuffer]],
+        *,
+        allowed: frozenset[str],
+        ceiling: float,
+    ) -> str | None:
+        """Why ``item`` cannot join ``taken`` at this pass, or ``None``."""
+        mine = exposure_of(item[0].epic)
+        signature = None
+        for other in taken:
+            grade = relation(mine, exposure_of(other[0].epic))
+            if grade not in allowed:
+                return f"{grade} bet as {other[0].epic}"
+            if signature is None:
+                signature = self._signature(item)
+            theirs = self._signature(other)
+            if signature is None or theirs is None:
+                continue  # a data gap must not shrink the basket
+            corr = shape_correlation(
+                signature, theirs, min_overlap=self.correlation_min_overlap
+            )
+            if corr is not None and abs(corr) > ceiling:
+                return f"morning correlated with {other[0].epic} ({corr:.2f})"
+        return None
+
+    def _signature(self, item: tuple[EntryIntent, EpicBuffer]):
+        morning = self._morning(list(item[1].candles))
+        if not morning:
+            return None
+        return shape_signature(item[0].epic, morning, len(morning))
+
+    def next_pick(
+        self,
+        remaining: list[tuple[EntryIntent, EpicBuffer]],
+        taken: list[tuple[EntryIntent, EpicBuffer]],
+    ) -> tuple[EntryIntent, EpicBuffer] | None:
+        """The best candidate that fits the markets already in the basket.
+
+        ``remaining`` is in basket order (cheap first, then score). It is read in
+        five passes, the first that yields a candidate wins:
+
+        1. unrelated to every market taken, morning returns correlated at most
+           :attr:`max_abs_correlation`;
+        2. same, a *linked* market allowed (an index beside a metal, gold or
+           silver beside a dollar pair);
+        3. same, the correlation allowed up to :attr:`fallback_abs_correlation`;
+        4. an *alike* market allowed (a second currency pair with no shared
+           currency, a second agricultural commodity), correlated at most
+           :attr:`max_abs_correlation`;
+        5. same, up to :attr:`fallback_abs_correlation`.
+
+        A second market of a class is thus only taken when no other class has
+        anything left to offer: variety comes before the morning correlation.
+
+        A market that is the *same* bet as one taken — a shared currency, a
+        second index, metal or energy — is never returned, whatever its morning
+        correlation happened to be. A candidate whose morning cannot be turned
+        into a signature, or a pair that cannot be compared, counts as
+        uncorrelated.
+
+        The grades are those of :func:`~src.core.exposure.relation`. Asked again
+        after each order, so a refused market is replaced by the best one that
+        fits what was really opened.
+        """
+        if len(taken) >= self.concurrent_positions:
+            return None
+        other_class = frozenset({UNRELATED, LINKED})
+        any_class = other_class | {ALIKE}
+        passes = (
+            (frozenset({UNRELATED}), self.max_abs_correlation),
+            (other_class, self.max_abs_correlation),
+            (other_class, self.fallback_abs_correlation),
+            (any_class, self.max_abs_correlation),
+            (any_class, self.fallback_abs_correlation),
+        )
+        why: dict[str, str] = {}
+        for allowed, ceiling in passes:
+            for item in remaining:
+                reason = self._refusal(item, taken, allowed=allowed, ceiling=ceiling)
+                if reason is None:
+                    self._log_pick(item, remaining, taken, why)
+                    return item
+                why[item[0].epic] = reason
+        logger.info(
+            "Basket: none of the %d candidate(s) left fits beside %s",
+            len(remaining),
+            ", ".join(other[0].epic for other in taken) or "—",
+        )
+        return None
+
+    def _log_pick(self, item, remaining, taken, why: dict[str, str]) -> None:
+        """One line for the pick, one per better-placed market it passed over."""
+        logged = 0
+        for other in remaining:
+            if other is item or logged >= self.max_skip_lines:
+                break
+            reason = why.get(other[0].epic)
+            if reason is None or reason.startswith(SAME):
+                continue  # the same bet as a leg: expected, not worth a line
+            logger.info("Basket: skipping %s — %s", other[0].epic, reason)
+            logged += 1
+        intent = item[0]
+        logger.info(
+            "Basket pick %d/%d: %s %s (%s, score %.3f, x%d)",
+            len(taken) + 1,
+            self.concurrent_positions,
+            intent.direction,
+            intent.epic,
+            exposure_of(intent.epic).asset_class,
+            intent.score,
+            max(1, round(intent.size_hint)),
+        )
+
+    def plan(
+        self, ordered: list[tuple[EntryIntent, EpicBuffer]]
+    ) -> list[tuple[EntryIntent, EpicBuffer]]:
+        """The basket :meth:`next_pick` builds when every order is accepted."""
+        remaining = list(ordered)
+        taken: list[tuple[EntryIntent, EpicBuffer]] = []
+        while (item := self.next_pick(remaining, taken)) is not None:
+            taken.append(item)
+            remaining = [other for other in remaining if other is not item]
+        return taken

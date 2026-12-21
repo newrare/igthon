@@ -3,6 +3,7 @@
 from enum import StrEnum
 from pathlib import Path
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # config.py lives at src/core/config.py, so the project root (where .env sits)
@@ -24,14 +25,29 @@ class Settings(BaseSettings):
         env_file=_ENV_FILE,
         env_file_encoding="utf-8",
         extra="ignore",
+        # Validation errors must never echo .env values (API keys, passwords).
+        hide_input_in_errors=True,
     )
 
-    # IG API
+    # IG API — each account has its own full credential set in .env
+    # (IG_DEMO_* / IG_LIVE_*: API key, username, password, account id) and
+    # IG_ENV alone picks which set the bot logs in with. The resolved
+    # ig_api_key / ig_username / ig_password / ig_account_id are filled from the
+    # selected set by ``_select_ig_credentials`` (passing them directly, as the
+    # tests do, bypasses the selection).
     ig_env: IGEnvironment = IGEnvironment.DEMO
-    ig_api_key: str
-    ig_username: str
-    ig_password: str
-    ig_account_id: str
+    ig_demo_api_key: str = ""
+    ig_demo_username: str = ""
+    ig_demo_password: str = ""
+    ig_demo_account_id: str = ""
+    ig_live_api_key: str = ""
+    ig_live_username: str = ""
+    ig_live_password: str = ""
+    ig_live_account_id: str = ""
+    ig_api_key: str = ""
+    ig_username: str = ""
+    ig_password: str = ""
+    ig_account_id: str = ""
 
     # Database
     database_url: str = "sqlite:///./ig_trading.db"
@@ -117,6 +133,12 @@ class Settings(BaseSettings):
     # percentage returns, and names the epics it could not price.
     backtest_contract_file: str = "./config/euro_per_point.json"
 
+    # Trading hours IG publishes on its help pages, transcribed per epic (the API
+    # exposes none). Read by the dashboard to say when a position's market closes
+    # — display only. A missing or malformed file is logged and the dashboard
+    # falls back to the closes learned from the candle history.
+    market_hours_file: str = "./config/market_hours.json"
+
     # API queue — serialises and throttles all IG API calls
     queue_max_attempts: int = 3  # 3-strike budget for transient errors
     queue_retry_margin_seconds: int = 5  # margin added on top of the guard cooldown
@@ -180,6 +202,10 @@ class Settings(BaseSettings):
     close_zonemarge: str = ""  # zone break-even→margin    (e.g. limitloose)
     close_zonesecure: str = ""  # zone margin→profit        (e.g. breakeven_half)
     close_zoneprofit: str = ""  # zone above profit trigger (e.g. trailing_ratchet)
+    # Paris time (HH:MM) from which ``CLOSE_ZONESTART=basketguard`` judges, leg
+    # by leg, a basket that has not reached its target (see
+    # src/exit/zones/basketguard.py). Read by that updater only.
+    basket_guard_switch: str = "13:00"
 
     # Automatic-open mode (OPEN_MODE) — GLOBAL to every open strategy.
     #   auto   : an entry intent that passes the pre-open gates is opened for real.
@@ -313,6 +339,30 @@ class Settings(BaseSettings):
     # ahead of the risk tier, and never take more than this many of the ~40
     # slots. Set to 0 to drop a market as soon as its trade is over.
     epic_follow_closed_max: int = 10
+
+    @model_validator(mode="after")
+    def _select_ig_credentials(self) -> "Settings":
+        """Fill the active IG credentials from the set IG_ENV selects.
+
+        A credential passed directly (ig_api_key=...) is kept as is; any other
+        is taken from IG_DEMO_* or IG_LIVE_*. Startup fails with the names of
+        the missing variables, so a half-filled set never logs in.
+        """
+        prefix = self.ig_env.value
+        missing: list[str] = []
+        for name in ("api_key", "username", "password", "account_id"):
+            active = f"ig_{name}"
+            if getattr(self, active):
+                continue
+            value = getattr(self, f"ig_{prefix}_{name}")
+            if not value:
+                missing.append(f"IG_{prefix.upper()}_{name.upper()}")
+            setattr(self, active, value)
+        if missing:
+            raise ValueError(
+                f"IG_ENV={prefix} but these are empty in .env: {', '.join(missing)}"
+            )
+        return self
 
     @property
     def ig_base_url(self) -> str:

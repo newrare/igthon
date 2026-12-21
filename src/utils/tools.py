@@ -87,15 +87,27 @@ def conversion_rate(instrument: dict, currency_code: str | None = None) -> float
     0.9 (checked against a real deal: 12.7429 points → IG's ``E-12.74``, so
     1.00 €/point, not 0.90).
 
-    For a genuine foreign quote, two rate fields exist and are reciprocals:
-    ``exchangeRate`` is the quote->account rate we want; ``baseExchangeRate`` is
-    its inverse (account->quote). IG leaves ``exchangeRate`` as a ``1.0``
-    **placeholder** on some markets (e.g. ``EDITS_ONLY`` / non-default
-    currencies) while ``baseExchangeRate`` keeps the real reference rate.
-    Trusting that ``1.0`` silently under-states the euro risk (``euro_stop``) by
-    the whole conversion factor, so we invert ``baseExchangeRate`` instead.
-    Example — London Cocoa (GBP): ``exchangeRate=1.0`` (placeholder),
-    ``baseExchangeRate=0.854`` -> ``1 / 0.854 = 1.171`` (≈ the broker's 1.16).
+    For a genuine foreign quote, two rate fields exist. ``baseExchangeRate`` is
+    the account->quote reference rate (1 EUR = 1.0971 USD) and its reciprocal is
+    the quote->EUR rate we want. ``exchangeRate`` is supposed to be that same
+    quote->EUR rate, but IG ships a coarse, stale figure there — checked on
+    2026-11-27 against the rates IG actually settled deals at:
+
+    ============  ============  ===================  ==================
+    currency      exchangeRate  1 / baseExchangeRate  settled ("converted at")
+    ============  ============  ===================  ==================
+    USD (live)    0.77          0.914                0.903 – 0.919
+    USD (demo)    0.66          0.914                —
+    JPY           0.007         0.00573              0.00577
+    CHF           0.67          1.093                —
+    GBP           1.0           1.198                —
+    ============  ============  ===================  ==================
+
+    Trusting ``exchangeRate`` mis-states every euro figure of a foreign quote by
+    up to 40 % (−16 % on USD live, +21 % on JPY), unbalancing the basket legs and
+    the euro target. The reciprocal of ``baseExchangeRate`` is therefore used
+    whenever it is present; ``exchangeRate`` is only a fallback, and its ``1.0``
+    placeholder (e.g. London Cocoa, GBP) is never taken as a real rate.
 
     Rates for foreign quotes remain an **estimate**: IG's figure is a reference
     rate, not the one the deal is settled at. Every euro figure derived from it
@@ -120,13 +132,15 @@ def conversion_rate(instrument: dict, currency_code: str | None = None) -> float
         return 1.0
     exchange = _to_float(entry.get("exchangeRate"), default=0.0)
     base = _to_float(entry.get("baseExchangeRate"), default=0.0)
+    # baseExchangeRate is the accurate reference rate (see the docstring):
+    # exchangeRate is coarse and stale, so it is only a fallback.
+    if base > 0:
+        return 1.0 / base
     # A 1.0 exchangeRate on a foreign currency is IG's placeholder, not a real
-    # 1:1 rate — prefer the reciprocal of baseExchangeRate when available.
+    # 1:1 rate.
     placeholder = code is not None and abs(exchange - 1.0) < 1e-9
     if exchange > 0 and not placeholder:
         return exchange
-    if base > 0:
-        return 1.0 / base
     return exchange or 1.0
 
 
@@ -144,8 +158,8 @@ def euro_per_point(
 
     **This is an estimate, by design.** It is exact for an instrument quoted in
     the account currency (rate 1.0), and approximate for a foreign quote, where
-    IG's ``exchangeRate`` is a reference rate rather than the one the deal
-    settles at — expect the order of magnitude, not the cent. Every figure
+    IG's reference rate (``1 / baseExchangeRate``) is not quite the one the deal
+    settles at — expect about 1 %, not the cent. Every figure
     derived from it (``euro_stop``, live P&L, ``euro_max`` / ``euro_min``) carries
     that approximation; only the realized ``euro`` is exact, because
     ``TradingService.reconcile_realized_pnl`` replaces it with IG's own
@@ -229,7 +243,7 @@ def euro_per_point_for_one_buy(market_data: dict) -> float | None:
     Returns ``None`` — never ``0`` — when the contract size or currency data is
     missing, so a caller renders the figure as unknown instead of as a free
     trade. Like every figure derived from :func:`euro_per_point` on a foreign
-    quote, this is an ESTIMATE (IG's ``exchangeRate`` is a reference rate).
+    quote, this is an ESTIMATE (IG's reference rate, not the settled one).
     """
     instrument = market_data.get("instrument", {})
     dealing_rules = market_data.get("dealingRules", {})

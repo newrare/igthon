@@ -37,6 +37,7 @@ def _leg(
     sign: float = 1.0,
     euro_per_point: float = 1.0,
     euro_risk: float = 80.0,
+    target_override: float | None = None,
 ) -> GroupMember:
     return GroupMember(
         position_id=position_id,
@@ -48,6 +49,7 @@ def _leg(
         noise=0.0,
         sign=sign,
         euro_risk=euro_risk,
+        target_override=target_override,
     )
 
 
@@ -69,6 +71,21 @@ class TestTarget:
     def test_unknown_when_a_leg_has_no_euro_risk(self):
         legs = [_leg(1, price=100), _leg(2, price=100, euro_risk=0.0)]
         assert basket_target_euro(legs, _P) is None
+
+    def test_manual_target_replaces_the_automatic_one(self):
+        legs = [_leg(1, price=100, target_override=60.0), _leg(2, price=100)]
+        assert basket_target_euro(legs, _P) == 60.0
+
+    def test_manual_target_needs_no_euro_risk(self):
+        legs = [_leg(1, price=100, euro_risk=0.0, target_override=-50.0)]
+        assert basket_target_euro(legs, _P) == -50.0
+
+    def test_manual_target_closes_the_book(self):
+        # Automatic target 10 € (80 € / 8); typed +3 €: a +4 € book closes.
+        legs = [_leg(1, price=104, target_override=3.0), _leg(2, price=100)]
+        report = explain_basket(legs, now=_at(12), params=_P)
+        assert report.gate_euro == 3.0
+        assert report.close_reason == BASKET_WIN_REASON
 
 
 class TestDecision:

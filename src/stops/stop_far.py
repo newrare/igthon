@@ -10,9 +10,11 @@ close profile (the ``basket`` group close) decides the exit.
 
 Measured with the daily-basket replay (2026-10-23, W24–W42): at 8 ATR15 the
 stop fired on 8 of 162 legs; a wider stop or none made every exit rule worse.
-The quantity is always IG's minimum deal size (it does not shrink with the stop
-distance), so a far stop multiplies the euro risk carried by each position —
-``Position.euro_stop`` records it at open.
+The quantity never shrinks with the stop distance — it is a whole multiple of
+IG's minimum deal size — so a far stop multiplies the euro risk carried by each
+position (``Position.euro_stop`` records it at open). ``open_basket`` uses that
+figure the other way round: it picks the multiple that brings each leg's risk at
+this stop to the same amount.
 """
 
 from __future__ import annotations

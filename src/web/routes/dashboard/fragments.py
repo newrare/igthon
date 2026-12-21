@@ -12,6 +12,7 @@ from src.web.routes.dashboard.components import (
 from src.web.routes.dashboard.state import (
     _PARIS,
     _PHASE_RANK,
+    MARKET_CLOSE_UNKNOWN,
     _bid_pct,
     _close_reason_label,
     _display_pnl,
@@ -38,6 +39,21 @@ def _fmt_paris_time(d: date | None, t: time | None) -> str:
     if d is None:
         return t.strftime("%H:%M:%S")
     return datetime.combine(d, t, tzinfo=UTC).astimezone(_PARIS).strftime("%H:%M:%S")
+
+
+def _render_market_close_cell(view: dict | None) -> str:
+    """Render the "Market close" cell of an open position.
+
+    ``view`` is the dict built by ``state._market_close_view`` — when the
+    position's market closes next, or since when it has been closed — or None
+    when the candle history shows no recurring close for it.
+    """
+    if not view:
+        return f'<td class="err-ts" title="{html.escape(MARKET_CLOSE_UNKNOWN)}">—</td>'
+    return (
+        f'<td class="err-ts" style="color:{view["tone"]};white-space:nowrap;" '
+        f'title="{html.escape(view["title"])}">{html.escape(view["text"])}</td>'
+    )
 
 
 def _render_logs_section(entries: list[dict]) -> str:
@@ -561,6 +577,7 @@ def _build_fragments(state: dict) -> dict[str, str]:
     queue_errors = state.get("queue_errors") or []
     open_positions = state.get("open_positions") or []
     closed_positions = state.get("closed_positions") or []
+    market_close: dict = state.get("market_close") or {}
 
     # ── Open positions modal rows ──────────────────────────────────────────────
     if open_positions:
@@ -588,11 +605,13 @@ def _build_fragments(state: dict) -> dict[str, str]:
                 onclick=f"openReadingModal('{epic_esc}', event)",
                 title="Read this position: gain, excursions, stop room, market state",
             )
+            close_cell = _render_market_close_cell(market_close.get(p.epic))
             pos_rows_html += f"""
                     <tr class="clickable-row" onclick="openChartModal('{epic_esc}', event)">
                         <td class="err-ts">{html.escape(t_open)}</td>
                         <td class="epic-col">{epic_esc}</td>
                         <td class="desc-col">{html.escape(p.epic_name)}</td>
+                        {close_cell}
                         <td class="number">{lvl_open}</td>
                         <td class="number">{lvl_win}</td>
                         <td class="number">{lvl_stop}</td>
@@ -604,7 +623,7 @@ def _build_fragments(state: dict) -> dict[str, str]:
                         </td>
                     </tr>"""
     else:
-        pos_rows_html = '<tr><td colspan="10" class="err-empty">No open positions right now.</td></tr>'
+        pos_rows_html = '<tr><td colspan="11" class="err-empty">No open positions right now.</td></tr>'
 
     # ── Closed positions modal rows ────────────────────────────────────────────
     if closed_positions:
@@ -667,6 +686,18 @@ def _build_fragments(state: dict) -> dict[str, str]:
                 'follow the market after the exit">TRADED'
                 f"{html.escape(banked_str)}</span>"
             )
+        # A position is riding this market: say when the market closes, i.e.
+        # until when the position can still be closed or its stop lifted.
+        close_view = s.get("market_close")
+        close_badge = ""
+        if close_view:
+            close_badge = (
+                f' <span style="color:{close_view["tone"]};font-size:0.68rem;'
+                'font-weight:700;white-space:nowrap;" '
+                f'title="{html.escape(close_view["title"])}">'
+                '<i data-lucide="clock" class="lc-icon"></i> '
+                f'{html.escape(close_view["text"])}</span>'
+            )
         buy_btn = render_button(
             "Buy",
             cls="buy-btn",
@@ -698,7 +729,7 @@ def _build_fragments(state: dict) -> dict[str, str]:
         )
         market_rows += f"""
         <tr class="clickable-row" onclick="openChartModal('{epic_esc}', event)">
-            <td class="epic-col">{epic_esc}{followed_badge}</td>
+            <td class="epic-col">{epic_esc}{followed_badge}{close_badge}</td>
             <td class="desc-col">{html.escape(str(s.get('name', '—')))}</td>
             <td class="number">{spread_str}</td>
             <td class="number" data-sort="{_PHASE_RANK.get(s.get('phase'), 0)}" title="{phase_title}"><span style="color:{phase_color};letter-spacing:0.06em;">{phase_gauge}</span> <span style="color:{phase_color};">{phase_label}</span></td>
@@ -737,6 +768,30 @@ def _build_fragments(state: dict) -> dict[str, str]:
         )
     else:
         open_book_sub = ""
+
+    # Third sub-line: the basket's book target, with a button to type another one
+    # (``POST /api/basket/target``). "manual" when the user replaced the automatic
+    # +1 ATR15 figure; the ↺ button restores it.
+    basket_target_euro = kpis.get("basket_target_euro")
+    if kpis["open_trades"] and basket_target_euro is not None:
+        manual = bool(kpis.get("basket_target_manual"))
+        reset_btn = (
+            '<button class="basket-target-btn" title="Back to the automatic target" '
+            'onclick="event.stopPropagation(); resetBasketTarget(this)">↺</button>'
+            if manual
+            else ""
+        )
+        manual_tag = ' <span style="color:#f59e0b;">manual</span>' if manual else ""
+        open_book_sub += (
+            '<div class="kpi-sub kpi-sub-alt" title="The whole book (open legs + '
+            'banked today) is closed as soon as it is above this figure">'
+            f'target <span style="color:#60a5fa;">{basket_target_euro:+.2f}€</span>'
+            f"{manual_tag} "
+            '<button class="basket-target-btn" title="Change the basket target" '
+            'onclick="event.stopPropagation(); '
+            f'editBasketTarget(this, {basket_target_euro:.2f})">✎</button>'
+            f"{reset_btn}</div>"
+        )
 
     # "Avg / epic" tile — the day's realized P&L divided by the number of epics
     # that actually closed today. Unlike a win rate it is size-aware: a day made
@@ -1132,6 +1187,7 @@ def _build_fragments(state: dict) -> dict[str, str]:
             "Opened",
             "Epic",
             "Name",
+            "Market close",
             "Level open",
             "Target",
             "Stop",

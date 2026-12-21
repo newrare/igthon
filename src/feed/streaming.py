@@ -19,6 +19,10 @@ Design notes:
 - Only **consolidated** candles (``CONS_END == "1"``) are forwarded. IG also sends
   sub-second frames updating the forming bar; they are dropped, and that filter is
   **load-bearing** rather than an optimisation — see :class:`_CandleListener`.
+- The CHART feed quotes some instruments in points (dealing price × scaling
+  factor) and which ones is not stable, so every candle is brought back to the
+  **dealing scale** before it is buffered or stored — see
+  :meth:`IGStreamingClient.set_reference_prices`.
 - A completed candle is the application's price *event*: besides the buffer and the
   durable store, it notifies the listeners registered with
   :meth:`IGStreamingClient.add_candle_listener`, which is how position management
@@ -37,7 +41,8 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from src.feed.price_buffer import Candle
+from src.core.api.client import describe_error, is_network_error
+from src.feed.price_buffer import Candle, rescale_candle, stream_price_divisor
 
 if TYPE_CHECKING:
     from src.core.api.client import IGClient
@@ -175,6 +180,7 @@ class IGStreamingClient:
         scale: str | None = None,
         adapter_set: str = _ADAPTER_SET,
         on_candle_persist: Callable[[str, list[Candle]], Awaitable[Any]] | None = None,
+        verify_price_scale: bool = False,
     ) -> None:
         self._client = client
         self._buffer = buffer
@@ -185,6 +191,16 @@ class IGStreamingClient:
         # Synchronous observers notified after each completed candle is buffered
         # (see ``add_candle_listener``).
         self._candle_listeners: list[Callable[[str, Candle], None]] = []
+        # Dealing-scale reference price per epic (REST snapshot bid), and the
+        # divisor last measured against it (see ``set_reference_prices``).
+        self._reference_prices: dict[str, float] = {}
+        self._stream_divisors: dict[str, float] = {}
+        # When True a candle whose scale cannot be measured (no snapshot yet and
+        # an empty buffer — the first seconds after a cold start) is not stored:
+        # one candle on the wrong scale poisons every indicator of that epic for
+        # the whole buffer window, a missing minute costs nothing.
+        self._verify_price_scale = verify_price_scale
+        self._unverified: set[str] = set()  # epics already warned about
 
         self._loop: asyncio.AbstractEventLoop | None = None
         self._ls: Any = None  # LightstreamerClient instance once connected
@@ -311,7 +327,7 @@ class IGStreamingClient:
         if self._reconnecting:
             return False  # a reconnect is already running — let it finish
         self._reconnecting = True
-        await self._reconnect()
+        await self._reconnect(force=force)
         return self.is_connected
 
     # ------------------------------------------------------------------ internals
@@ -388,8 +404,73 @@ class IGStreamingClient:
         """
         self._candle_listeners.append(callback)
 
+    def set_reference_prices(self, prices: dict[str, float]) -> None:
+        """Record the dealing-scale price of each epic (REST snapshot bid).
+
+        The CHART feed quotes some instruments in points — the dealing price
+        times the scaling factor — while every level sent to or read from the
+        REST API is the dealing price. A stop computed from point-quoted candles
+        lands 100 or 10 000 times too far and IG bounces the order. Each incoming
+        candle is therefore compared with this reference and divided by the power
+        of ten that separates them
+        (:func:`~src.feed.price_buffer.stream_price_divisor`), so the buffer, the
+        ``candle`` table and everything computed from them stay on the scale the
+        orders are placed on.
+
+        Merged into what is already known: a refresh that omits an epic does not
+        forget its reference. Non-positive prices are ignored.
+        """
+        self._reference_prices.update(
+            {epic: float(price) for epic, price in prices.items() if price > 0}
+        )
+
+    def unverified_epics(self) -> list[str]:
+        """Epics whose candles are being dropped for want of a reference price."""
+        return sorted(self._unverified)
+
+    def _to_dealing_scale(self, epic: str, candle: Candle) -> Candle | None:
+        """``candle`` on the dealing scale (see :meth:`set_reference_prices`).
+
+        The reference is the REST snapshot when the epic has one, otherwise the
+        newest buffered candle, which is already on the dealing scale. With
+        neither there is nothing to measure against: the candle is kept as it
+        came, or dropped (``None``) when the client was built with
+        ``verify_price_scale``.
+        """
+        reference = self._reference_prices.get(epic)
+        if reference is None:
+            buf = self._buffer.get(epic)
+            last = buf.last if buf else None
+            reference = last.bid_close if last else None
+        if reference is None:
+            if self._verify_price_scale:
+                if epic not in self._unverified:
+                    self._unverified.add(epic)
+                    logger.warning(
+                        "Streaming: no reference price for %s yet — its candles "
+                        "are not stored until one is known",
+                        epic,
+                    )
+                return None
+            return candle
+        self._unverified.discard(epic)
+        divisor = stream_price_divisor(candle.bid_close, reference)
+        if divisor != self._stream_divisors.get(epic, 1.0):
+            logger.info(
+                "Streaming: %s is streamed at %g x its dealing price — candles "
+                "rescaled",
+                epic,
+                divisor,
+            )
+            self._stream_divisors[epic] = divisor
+        return rescale_candle(candle, divisor)
+
     def on_candle(self, epic: str, candle: Candle) -> None:
         """Feed a completed candle into the buffer (runs on the event loop)."""
+        scaled = self._to_dealing_scale(epic, candle)
+        if scaled is None:
+            return
+        candle = scaled
         self._buffer.append_candles(epic, [candle])
         if self._on_candle_persist is not None:
             asyncio.ensure_future(self._persist(epic, candle))
@@ -419,29 +500,53 @@ class IGStreamingClient:
             self._reconnecting = True
             asyncio.ensure_future(self._reconnect())
 
-    async def _reconnect(self) -> None:
-        """Rebuild the session with fresh tokens and re-subscribe all epics."""
+    async def _reconnect(self, *, force: bool = False) -> None:
+        """Rebuild the session with fresh tokens and re-subscribe all epics.
+
+        Skipped when the session came back on its own during the backoff sleep
+        (unless ``force``): the library recovers most ``WILL-RETRY`` drops within
+        a second, and tearing that fresh session down cost a token call, a feed
+        gap and 40 re-subscriptions each time.
+        """
         async with self._reconnect_lock:
-            epics = list(self._subscribed_epics)
             try:
                 await asyncio.sleep(self._reconnect_delay)
+                if self._connected and not force:
+                    logger.debug(
+                        "Streaming: session recovered on its own — no reconnect"
+                    )
+                    return
                 logger.warning(
-                    "Streaming: reconnecting and re-subscribing %d epics", len(epics)
+                    "Streaming: reconnecting and re-subscribing %d epics",
+                    len(self._subscribed_epics),
                 )
                 await self._teardown_client()
                 await self._connect()
-                for epic in epics:
+                # Snapshot taken after the awaits: a market added by
+                # ``set_epics`` while the session was rebuilt is in the set and
+                # must be subscribed on the new client too.
+                for epic in list(self._subscribed_epics):
                     self._subscribe_epic(epic)
                 self._reconnect_delay = 1
                 logger.info("Streaming: reconnected")
-            except Exception:
+            except Exception as exc:
                 self._reconnect_delay = min(
                     self._reconnect_delay * 2,
                     self._settings.streaming_reconnect_max_backoff_seconds,
                 )
-                logger.exception(
-                    "Streaming: reconnect failed; next attempt backs off to %ss",
-                    self._reconnect_delay,
-                )
+                if is_network_error(exc):
+                    # No route to IG (host resuming from sleep, Wi-Fi change):
+                    # expected and retried by the health check — no traceback.
+                    logger.warning(
+                        "Streaming: reconnect failed, network unreachable (%s); "
+                        "next attempt backs off to %ss",
+                        describe_error(exc),
+                        self._reconnect_delay,
+                    )
+                else:
+                    logger.exception(
+                        "Streaming: reconnect failed; next attempt backs off to %ss",
+                        self._reconnect_delay,
+                    )
             finally:
                 self._reconnecting = False

@@ -38,7 +38,7 @@ class TestParseIgPnl:
 
 
 class TestConversionRate:
-    """The quote->EUR rate comes from instrument.currencies[].exchangeRate."""
+    """The quote->EUR rate: 1 / baseExchangeRate, else exchangeRate."""
 
     def test_matches_currency_code(self):
         instrument = {
@@ -74,6 +74,27 @@ class TestConversionRate:
             ]
         }
         assert conversion_rate(instrument, "GBP") == pytest.approx(1.0 / 0.8540074)
+
+    def test_base_exchange_rate_wins_over_a_stale_exchange_rate(self):
+        # Real CC.D.CL.UEF.IP payload (2026-11-27, live): IG ships a coarse 0.77
+        # exchangeRate for USD while 1 / baseExchangeRate gives 0.914, close to
+        # the 0.919 IG settled the day's deal at ("converted at 0.918852984").
+        instrument = {
+            "currencies": [
+                {"code": "USD", "baseExchangeRate": 1.0971035, "exchangeRate": 0.77}
+            ]
+        }
+        assert conversion_rate(instrument, "USD") == pytest.approx(1.0 / 1.0971035)
+
+    def test_jpy_uses_the_reciprocal_of_base(self):
+        # Real CS.D.USDJPY.CFD.IP payload: exchangeRate 0.007 (+21 % too high)
+        # against a settled 0.00577; 1 / 174.7318 = 0.00572.
+        instrument = {
+            "currencies": [
+                {"code": "JPY", "baseExchangeRate": 174.7318, "exchangeRate": 0.007}
+            ]
+        }
+        assert conversion_rate(instrument, "JPY") == pytest.approx(1.0 / 174.7318)
 
     def test_eur_one_is_not_a_placeholder(self):
         # A 1.0 rate on the account currency itself is a genuine 1:1, not a

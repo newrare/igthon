@@ -89,7 +89,8 @@ broker order move together — no extra broker code lives here.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
 
 from src.exit.zones.base import StopContext, StopUpdater
 
@@ -159,6 +160,24 @@ class GroupMember:
         euro_risk: Worst-case euro loss frozen at open (``Position.euro_stop``),
             0 when unknown. Not read by ``smartgroup``; the ``basket`` close sizes
             its book target on it (see :mod:`src.exit.zones.basket`).
+        target_override: Manual book target in euros set from the dashboard
+            (``Position.basket_target_euro``), ``None`` for the automatic one.
+            Read by the ``basket`` closes only.
+        open_stop_distance: Distance of the stop the position opened with, in
+            price units and net of the entry spread; 0 when unknown. Read by
+            ``basketguard`` only, like the six fields below (see
+            :mod:`src.exit.zones.basketguard`).
+        euro_min: Worst running euro P&L recorded since the open
+            (``Position.euro_min``), ``None`` when unknown.
+        euro_max: Best running euro P&L recorded since the open
+            (``Position.euro_max``), ``None`` when unknown.
+        opened_at: Open instant (UTC), ``None`` when unknown.
+        trend: Relative move of the market's mid price over the last five
+            trading days (positive = up), ``None`` when unknown or not looked up.
+        guard: Decision ``basketguard`` already recorded for this leg
+            (``Position.basket_guard``), ``None`` while it has not been judged.
+        guard_stop: Stop level frozen with a ``"stop"`` decision
+            (``Position.basket_guard_stop``), ``None`` otherwise.
     """
 
     position_id: int
@@ -171,6 +190,14 @@ class GroupMember:
     sign: float = 1.0
     exec_slip: float = 0.0
     euro_risk: float = 0.0
+    target_override: float | None = None
+    open_stop_distance: float = 0.0
+    euro_min: float | None = None
+    euro_max: float | None = None
+    opened_at: datetime | None = None
+    trend: float | None = None
+    guard: str | None = None
+    guard_stop: float | None = None
 
 
 def candidate_stop(member: GroupMember) -> float:
@@ -282,6 +309,20 @@ class GroupPlanReport:
             session (the ``basket`` 17:30 alert); nothing is closed by the clock.
         close_only: True for a decision that never moves a stop, only closes the
             book (``basket``); ``gate_euro`` is then the close target.
+        close_plan: ``position_id -> reason_close`` for the legs that close now
+            on their own while the others stay open (``basketlock``); empty
+            otherwise. :attr:`close_reason`, when set, overrides it for every leg.
+        floor_euro: What the day books if every resting or planned stop is hit,
+            once the book is locked (``basketlock``); ``None`` otherwise.
+        phase: The lock mode in force (``basketlock``: ``"bank"`` or
+            ``"trail"``), or ``"guard"`` on a tick where ``basketguard`` acts on
+            an unlocked book; ``None`` otherwise.
+        guard_marks: ``position_id -> decision`` for the legs ``basketguard``
+            judged this tick, to be persisted on ``Position.basket_guard`` so a
+            leg is judged once; empty otherwise.
+        guard_stops: ``position_id -> stop level`` frozen with the ``"stop"``
+            decisions of :attr:`guard_marks`, to be persisted on
+            ``Position.basket_guard_stop``.
     """
 
     plan: dict[int, float]
@@ -295,6 +336,11 @@ class GroupPlanReport:
     review_due: bool = False
     close_alert_due: bool = False
     close_only: bool = False
+    close_plan: dict[int, str] = field(default_factory=dict)
+    floor_euro: float | None = None
+    phase: str | None = None
+    guard_marks: dict[int, str] = field(default_factory=dict)
+    guard_stops: dict[int, float] = field(default_factory=dict)
 
 
 def explain_group_tightening(

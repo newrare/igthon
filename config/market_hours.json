@@ -1,0 +1,377 @@
+{
+  "_comment": [
+    "Trading hours of IG markets, copied from IG's public help pages (the API exposes none).",
+    "Hours are the Paris wall clock AS PUBLISHED on `as_of`; `follows` names the time zone the",
+    "market really keeps, so the hours stay right when that zone and Paris change clocks on",
+    "different dates. `label` is the row as IG prints it, to check an entry against its page.",
+    "An epic maps to a profile name or to its own entry. A fiat currency pair (CS.D.<AAABBB>.…)",
+    "with no entry of its own takes `fiat_pair_profile`. Holidays are NOT covered: see the",
+    "`calendar` source. Display only — nothing is closed or blocked on these hours."
+  ],
+  "as_of": "2026-10-12",
+  "timezone": "Europe/Paris",
+  "sources": {
+    "commodities": "https://www.ig.com/fr/portail-d-aide/trading-sur-cfd/frais-et-commissions/quelles-sont-les-conditions-de-trading-ig-sur-matieres-premieres",
+    "indices": "https://www.ig.com/fr/portail-d-aide/trading-sur-cfd/frais-et-commissions/quelles-sont-les-conditions-de-trading-ig-sur-indices",
+    "forex": "https://www.ig.com/fr/portail-d-aide/trading-sur-cfd/frais-et-commissions/quelles-sont-les-conditions-de-trading-ig-sur-forex",
+    "weekend": "https://www.ig.com/fr/trading-le-weekend",
+    "calendar": "https://www.ig.com/fr/calendrier-negociation"
+  },
+  "fiat_pair_profile": "forex",
+  "fiat_currencies": [
+    "AUD",
+    "BRL",
+    "CAD",
+    "CHF",
+    "CNH",
+    "CZK",
+    "DKK",
+    "EUR",
+    "GBP",
+    "HKD",
+    "HUF",
+    "ILS",
+    "INR",
+    "JPY",
+    "KRW",
+    "MXN",
+    "NOK",
+    "NZD",
+    "PHP",
+    "PLN",
+    "SEK",
+    "SGD",
+    "THB",
+    "TRY",
+    "TWD",
+    "USD",
+    "ZAR"
+  ],
+  "profiles": {
+    "forex": {
+      "label": "Forex — 22h00 le dimanche jusqu'à 22h59 le vendredi",
+      "source": "forex",
+      "follows": "America/New_York",
+      "sessions": [
+        {
+          "from": "sun 22:00",
+          "to": "fri 22:59"
+        }
+      ]
+    },
+    "crypto": {
+      "label": "Cryptomonnaies — de 9h le samedi jusqu'à 23h le vendredi",
+      "source": "weekend",
+      "follows": "Europe/Paris",
+      "sessions": [
+        {
+          "from": "sat 09:00",
+          "to": "fri 23:00"
+        }
+      ]
+    },
+    "index_24h": {
+      "label": "Indice « 24 heures » — de 00h02 le lundi à 23h00 le vendredi",
+      "source": "indices",
+      "follows": "Europe/Paris",
+      "sessions": [
+        {
+          "from": "mon 00:02",
+          "to": "fri 23:00"
+        }
+      ]
+    },
+    "index_24h_us": {
+      "label": "Indice « 24 heures » (Wall Street, US 500, Japon 225) — de 00h00 le lundi à 23h00 le vendredi",
+      "source": "indices",
+      "follows": "Europe/Paris",
+      "sessions": [
+        {
+          "from": "mon 00:00",
+          "to": "fri 23:00"
+        }
+      ]
+    },
+    "us_daily_break": {
+      "label": "24 heures excepté 23h00-00h00",
+      "source": "commodities",
+      "follows": "America/New_York",
+      "sessions": [
+        {
+          "days": "mon-fri",
+          "open": "00:00",
+          "close": "23:00"
+        }
+      ]
+    },
+    "cbot_grains_2015": {
+      "label": "Chicago 02h00-14h45 / 15h30-20h15",
+      "source": "commodities",
+      "follows": "America/Chicago",
+      "sessions": [
+        {
+          "days": "mon-fri",
+          "open": "02:00",
+          "close": "14:45"
+        },
+        {
+          "days": "mon-fri",
+          "open": "15:30",
+          "close": "20:15"
+        }
+      ]
+    },
+    "cbot_wheat": {
+      "label": "Blé (Chicago) — Chicago 02h00-14h45 / 15h30-20h20",
+      "source": "commodities",
+      "follows": "America/Chicago",
+      "sessions": [
+        {
+          "days": "mon-fri",
+          "open": "02:00",
+          "close": "14:45"
+        },
+        {
+          "days": "mon-fri",
+          "open": "15:30",
+          "close": "20:20"
+        }
+      ]
+    },
+    "brent": {
+      "label": "Pétrole - Brut Brent — 02h00-00h00 (Clôture à 23h les vendredis)",
+      "source": "commodities",
+      "follows": "Europe/London",
+      "sessions": [
+        {
+          "days": "mon-thu",
+          "open": "02:00",
+          "close": "24:00"
+        },
+        {
+          "days": "fri",
+          "open": "02:00",
+          "close": "23:00"
+        }
+      ]
+    },
+    "us_cash_index": {
+      "label": "15.30-22.00",
+      "source": "indices",
+      "follows": "America/New_York",
+      "sessions": [
+        {
+          "days": "mon-fri",
+          "open": "15:30",
+          "close": "22:00"
+        }
+      ]
+    },
+    "emfx_0230_2200": {
+      "label": "EMFX — 02.30-22.00",
+      "source": "forex",
+      "follows": "Europe/Paris",
+      "sessions": [
+        {
+          "days": "mon-fri",
+          "open": "02:30",
+          "close": "22:00"
+        }
+      ]
+    },
+    "weekend_index": {
+      "label": "Marché week-end — 09.00-23.40, samedi matin - dimanche soir",
+      "source": "indices",
+      "follows": "Europe/Paris",
+      "sessions": [
+        {
+          "from": "sat 09:00",
+          "to": "sun 23:40"
+        }
+      ]
+    }
+  },
+  "epics": {
+    "CC.D.BO.UNC.IP": "cbot_grains_2015",
+    "CC.D.CC.UNC.IP": {
+      "label": "Cacao (US) — New York 10h45-19h30",
+      "source": "commodities",
+      "follows": "America/New_York",
+      "sessions": [
+        {
+          "days": "mon-fri",
+          "open": "10:45",
+          "close": "19:30"
+        }
+      ]
+    },
+    "CC.D.CL.UEF.IP": "us_daily_break",
+    "CC.D.HG.UNC.IP": "us_daily_break",
+    "CC.D.KC.UNC.IP": {
+      "label": "Café Arabica — New York 10h15-19h30",
+      "source": "commodities",
+      "follows": "America/New_York",
+      "sessions": [
+        {
+          "days": "mon-fri",
+          "open": "10:15",
+          "close": "19:30"
+        }
+      ]
+    },
+    "CC.D.LCC.UNC.IP": {
+      "label": "Cacao — Londres 10h30-17h50",
+      "source": "commodities",
+      "follows": "Europe/London",
+      "sessions": [
+        {
+          "days": "mon-fri",
+          "open": "10:30",
+          "close": "17:50"
+        }
+      ]
+    },
+    "CC.D.LCO.UNC.IP": "brent",
+    "CC.D.LKD.UNC.IP": {
+      "label": "Café Robusta — Londres 10h00-18h30",
+      "source": "commodities",
+      "follows": "Europe/London",
+      "sessions": [
+        {
+          "days": "mon-fri",
+          "open": "10:00",
+          "close": "18:30"
+        }
+      ]
+    },
+    "CC.D.LSU.UNC.IP": {
+      "label": "Sucre No. 5 — Londres 09h45-18h55",
+      "source": "commodities",
+      "follows": "Europe/London",
+      "sessions": [
+        {
+          "days": "mon-fri",
+          "open": "09:45",
+          "close": "18:55"
+        }
+      ]
+    },
+    "CC.D.NG.UNC.IP": "us_daily_break",
+    "CC.D.VIX.UME.IP": {
+      "label": "Volatility Index (VIX) - au comptant — 02.00-23.00",
+      "source": "indices",
+      "follows": "America/New_York",
+      "sessions": [
+        {
+          "days": "mon-fri",
+          "open": "02:00",
+          "close": "23:00"
+        }
+      ]
+    },
+    "CC.D.VSTOXX.UNC.IP": {
+      "label": "Indice de volatilité UE — 08.05-22.00",
+      "source": "indices",
+      "follows": "Europe/Paris",
+      "sessions": [
+        {
+          "days": "mon-fri",
+          "open": "08:05",
+          "close": "22:00"
+        }
+      ]
+    },
+    "CC.D.W.UNC.IP": "cbot_wheat",
+    "CO.D.BO.FWM2.IP": "cbot_grains_2015",
+    "CO.D.BO.FWM4.IP": "cbot_grains_2015",
+    "CO.D.C.FWM1.IP": "cbot_grains_2015",
+    "CO.D.C.FWM3.IP": "cbot_grains_2015",
+    "CO.D.DX.FWS2.IP": {
+      "label": "US Dollar Basket — 02h00-23h00",
+      "source": "commodities",
+      "follows": "America/New_York",
+      "sessions": [
+        {
+          "days": "mon-fri",
+          "open": "02:00",
+          "close": "23:00"
+        }
+      ]
+    },
+    "CS.D.BCHUSD.CFD.IP": "crypto",
+    "CS.D.BCHXBT.CFD.IP": "crypto",
+    "CS.D.BITCOIN.CEF.IP": "crypto",
+    "CS.D.BRLJPY.CFD.IP": {
+      "label": "EMFX BRL/JPY — 14.05-23.00",
+      "source": "forex",
+      "follows": "Europe/Paris",
+      "sessions": [
+        {
+          "days": "mon-fri",
+          "open": "14:05",
+          "close": "23:00"
+        }
+      ]
+    },
+    "CS.D.CFDSILVER.CFDSI.IP": "us_daily_break",
+    "CS.D.CFEGOLD.CFE.IP": "us_daily_break",
+    "CS.D.CRYPTOB10.CFD.IP": "crypto",
+    "CS.D.ETHUSD.CFD.IP": "crypto",
+    "CS.D.ETHXBT.CFD.IP": "crypto",
+    "CS.D.GBPINR.CFD.IP": "emfx_0230_2200",
+    "CS.D.INRJPY.CFD.IP": "emfx_0230_2200",
+    "CS.D.LTCUSD.CFD.IP": "crypto",
+    "CS.D.SOLUSD.CFD.IP": "crypto",
+    "CS.D.USDINR.CFD.IP": "emfx_0230_2200",
+    "CS.D.USDKRW.CFD.IP": {
+      "label": "EMFX USD/KRW — 02.00-22.00",
+      "source": "forex",
+      "follows": "Europe/Paris",
+      "sessions": [
+        {
+          "days": "mon-fri",
+          "open": "02:00",
+          "close": "22:00"
+        }
+      ]
+    },
+    "CS.D.USDPHP.CFD.IP": "emfx_0230_2200",
+    "CS.D.USDTWD.CFD.IP": "emfx_0230_2200",
+    "CS.D.XLMUSD.CFD.IP": "crypto",
+    "CS.D.XRPUSD.CFD.IP": "crypto",
+    "EN.D.CL.FWS2.IP": "us_daily_break",
+    "EN.D.LCO.FWS4.IP": "brent",
+    "IX.D.AIIDX.IGD.IP": "us_cash_index",
+    "IX.D.ASX.IFD.IP": "index_24h",
+    "IX.D.CAC.IDF.IP": "index_24h",
+    "IX.D.CANNABIS.IFD.IP": "us_cash_index",
+    "IX.D.DAX.IFMM.IP": "index_24h",
+    "IX.D.DOW.IFE.IP": "index_24h_us",
+    "IX.D.FTSE.CFD.IP": "index_24h",
+    "IX.D.HANGSENG.IFM.IP": "index_24h",
+    "IX.D.IBEX.IFD.IP": "index_24h",
+    "IX.D.MIB.IFD.IP": "index_24h",
+    "IX.D.NIKKEI.IFD.IP": "index_24h_us",
+    "IX.D.SPTRD.IFE.IP": "index_24h_us",
+    "IX.D.STXE.IFD.IP": "index_24h",
+    "IX.D.SUNDAX.IFMM.IP": "weekend_index",
+    "IX.D.SUNDOW.IEN.IP": "weekend_index",
+    "IX.D.SUNEURUSD.CEF.IP": {
+      "label": "Forex week-end — jusqu'à 21h40 le dimanche",
+      "source": "weekend",
+      "follows": "Europe/Paris",
+      "sessions": [
+        {
+          "from": "sat 09:00",
+          "to": "sun 21:40"
+        }
+      ]
+    },
+    "IX.D.SUNFUN.IFE.IP": "weekend_index",
+    "IX.D.SUNGOLD.CEF.IP": "weekend_index",
+    "IX.D.SUNNAS.IEN.IP": "weekend_index",
+    "MT.D.GC.FWS2.IP": "us_daily_break",
+    "MT.D.SI.FWM1.IP": "us_daily_break",
+    "MT.D.SI.FWM3.IP": "us_daily_break"
+  }
+}

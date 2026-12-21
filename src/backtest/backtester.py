@@ -174,6 +174,15 @@ UNTESTABLE_NAMES: dict[str, dict[str, str]] = {
             "closes the whole book from the same cross-position pre-pass, which "
             "the replay engine does not run — a run would never close the basket"
         ),
+        "basketlock": (
+            "banks and locks the book from the same cross-position pre-pass, "
+            "which the replay engine does not run — a run would never lock it"
+        ),
+        "basketguard": (
+            "judges each leg from the same cross-position pre-pass and from a "
+            "week-old price read in the candle store, neither of which the "
+            "replay engine has — a run would never lock nor limit the book"
+        ),
     },
 }
 

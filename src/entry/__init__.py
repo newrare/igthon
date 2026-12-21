@@ -24,6 +24,7 @@ from src.entry.open_five import OpenFive
 from src.entry.open_linear import OpenLinear
 from src.entry.open_manual import OpenManual
 from src.entry.open_momentum import OpenMomentum
+from src.entry.open_morningline import OpenMorningLine
 from src.entry.open_progressive import OpenProgressive
 from src.entry.open_projection import OpenProjection
 from src.entry.open_pullback import OpenPullback
@@ -45,6 +46,7 @@ ENTRY_STRATEGIES: dict[str, type[EntryStrategy]] = {
     OpenLinear.name: OpenLinear,
     OpenManual.name: OpenManual,
     OpenMomentum.name: OpenMomentum,
+    OpenMorningLine.name: OpenMorningLine,
     OpenProgressive.name: OpenProgressive,
     OpenProjection.name: OpenProjection,
     OpenPullback.name: OpenPullback,
@@ -83,6 +85,7 @@ __all__ = [
     "OpenLinear",
     "OpenManual",
     "OpenMomentum",
+    "OpenMorningLine",
     "OpenProgressive",
     "OpenProjection",
     "OpenPullback",

@@ -17,7 +17,7 @@ overwriting an existing one):
 
 ```bash
 cp .env.example .env
-# Edit .env — set IG_API_KEY, IG_USERNAME, IG_PASSWORD, IG_ACCOUNT_ID
+# Edit .env — set IG_ENV and the matching IG_DEMO_* / IG_LIVE_* credentials
 ```
 
 ______________________________________________________________________
@@ -78,7 +78,18 @@ make run
 ```
 
 On macOS `make run` prefixes the command with `caffeinate -i -s`, so the machine
-does not fall asleep while positions are open.
+does not fall asleep on its own while positions are open. **Closing the lid still
+puts it to sleep** (always on battery, and on AC without an external display):
+`caffeinate` cannot prevent a clamshell sleep. The whole process is then frozen —
+no job runs, no stop is trailed, the open positions are protected only by their
+broker-side stops — and the log says so on resume
+(`Host was suspended for 3m54s since the last health check`). To keep the bot
+running with the lid closed, disable sleep for the session:
+
+```bash
+sudo pmset -a disablesleep 1   # stay awake, lid closed included
+sudo pmset -a disablesleep 0   # back to normal afterwards
+```
 
 ### Bot only (no web UI)
 
@@ -202,6 +213,86 @@ the value. The full derivation is in [READING.md](READING.md#move-phase).
 The raw `High / Low` pair these two replaced is gone: it only ever fed the
 `Bid % range` bar, which says the same thing in a readable way.
 
+### Market close (until when a position can be managed)
+
+A market that is closed accepts neither a close nor, on most markets, a stop
+change — so once a position is open, the dashboard says **when its market
+closes next**, on the Paris clock:
+
+- a clock badge on the epic's row of the Market Data table (only while a
+  position rides it);
+- a `Market close` column in the Open Positions table;
+- a badge at the top of the chart (any epic with known hours, position or not).
+
+| Text                              | Meaning                                                          |
+| --------------------------------- | ---------------------------------------------------------------- |
+| `19:30 · in 1h12`                 | The market closes at 19:30 today, for the day                    |
+| `14:45 (pause → 15:30) · in 0h40` | Intraday halt: it closes at 14:45 and reopens at 15:30           |
+| `24h · closes Fri 22:59`          | No close tonight — the position can be managed through the night |
+| `closed · opens 10:45`            | Closed right now; nothing can be done before 10:45               |
+| `—`                               | No hours known for this market (see below)                       |
+
+Grey by default, **amber** within the last hour, **red** within the last 15
+minutes and while the market is closed. The tooltip quotes the source.
+
+Two sources, in this order:
+
+1. **IG's published hours** — [`config/market_hours.json`](../config/market_hours.json),
+   a transcript of the tables IG prints on its help pages (commodities, indices,
+   forex, weekend markets; the URLs are in the file). The IG API itself exposes
+   no hours: `instrument.openingHours` is `null` on every version of
+   `/markets/{epic}`. Each entry keeps the row as IG prints it (`label`), its
+   sessions on the Paris clock, and `follows` — the time zone the market really
+   keeps, so a New York market shows an hour earlier during the weeks the US and
+   Europe disagree on daylight saving. A fiat currency pair with no entry takes
+   the `forex` profile, so a newly discovered pair is covered on its own.
+1. **Closes learned from the candles** —
+   [`src/markets/session_hours.py`](../src/markets/session_hours.py), for the
+   markets the pages do not list: a candle gap that recurs at the same minute on
+   at least 3 days, while the rest of the stream kept ticking, is a close. A
+   habit rather than a schedule, and only for markets the bot has been running
+   through at closing time.
+
+Both are loaded at every startup and then every 24 h, from local data only (no
+IG call). When the two disagree by more than 10 minutes on a market, the log
+carries a `Market hours disagree — …` warning: the page is out of date, or the
+epic is mapped to the wrong row.
+
+Limits worth knowing:
+
+- **Holidays and early closes are not in the file.** IG lists them on its
+  [trading calendar](https://www.ig.com/fr/calendrier-negociation); on such a
+  day the dashboard shows the normal hours.
+- **The file is a snapshot** of pages dated 12 October 2026 (`as_of`). When IG
+  changes a market's hours, edit its entry — and `as_of` only if every entry was
+  re-read, since the daylight-saving conversion is anchored on that date.
+- **Markets left out on purpose**, because the page is ambiguous or contradicted
+  by the candles: UK / TTF natural gas (printed 17h59, quoted until 23:00), Sugar
+  No. 11 (the French page prints 07h30-20h00, the English one 09h30-19h00 Paris
+  time), spot copper, the VIX future, index futures and the indices IG does not
+  label "24 heures" but prices "the rest of the time" (US Russell 2000, Taiwan,
+  Hong Kong Tech…), the grey IPO markets. They rely on the learned closes, or
+  show `—`.
+- **Display only**: nothing is force-closed or blocked on these hours
+  (`Epic.market_close_utc`, which drives those rules, is left untouched).
+
+To add or fix a market, copy its row from IG's page:
+
+```json
+"CC.D.CC.UNC.IP": {
+  "label": "Cacao (US) — New York 10h45-19h30",
+  "source": "commodities",
+  "follows": "America/New_York",
+  "sessions": [{"days": "mon-fri", "open": "10:45", "close": "19:30"}]
+}
+```
+
+A session is either the same hours on each listed day (`days` / `open` /
+`close`, `24:00` allowed) or one continuous window
+(`{"from": "sun 22:00", "to": "fri 22:59"}`). Sessions that touch are merged, so
+no close is announced at their boundary. A malformed file is rejected as a whole
+at load (logged as an error) and the dashboard falls back to the learned closes.
+
 ### Chart modal
 
 Clicking any row (Market Data, Open / Closed Positions) opens the whole-day curve
@@ -216,6 +307,8 @@ Overlaid on the top-left of the chart:
 - the euro **spread** — what one round trip at minimum size pays away;
 - the **regime** (range, trend up, …) followed by one **trend arrow per horizon**,
   most recent first and biggest first: 5, 15, 30 then 60 minutes;
+- the next **market close** with its countdown, when the market's hours are known
+  ([Market close](#market-close-until-when-a-position-can-be-managed));
 - a **noise / spread dial** — two concentric discs on one scale, the market's
   adverse tick-noise band against the dealing spread, with their ratio. Above ×1
   the tick noise alone is wider than the spread, so a stop placed one spread away

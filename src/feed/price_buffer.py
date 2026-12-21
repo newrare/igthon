@@ -19,6 +19,7 @@ Data is ephemeral: lost on restart, cleared by the daily reset.
 """
 
 import logging
+import math
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -53,6 +54,48 @@ class Candle:
     def spread(self) -> float:
         """Current spread (offer - bid)."""
         return self.offer_close - self.bid_close
+
+
+def stream_price_divisor(stream_price: float, reference_price: float) -> float:
+    """Power of ten by which a streamed price exceeds the dealing price.
+
+    IG's Lightstreamer ``CHART`` feed quotes some instruments in *points* — the
+    dealing price times the instrument's scaling factor (GBP/USD at 13098.7 for
+    a dealing price of 1.30987) — while every REST level (snapshot, order, stop,
+    confirm) is the dealing price. Which instruments are quoted that way is not
+    stable: the demo feed switched every ``CS.D.*.CFD.IP`` pair to points on
+    2026-11-06, and from then on each stop computed from the candles was sent
+    10 000 times too high and bounced (``ATTACHED_ORDER_LEVEL_ERROR``).
+
+    The scale is therefore *measured*, not assumed: the ratio between the
+    streamed price and a reference known to be on the dealing scale, rounded to
+    the nearest power of ten. A price does not move by a factor of three between
+    the two readings, so the rounding is unambiguous.
+
+    Returns ``1.0`` when the two are in step or when either price is unusable.
+    """
+    if stream_price <= 0 or reference_price <= 0:
+        return 1.0
+    exponent = round(math.log10(stream_price / reference_price))
+    return float(10**exponent) if exponent else 1.0
+
+
+def rescale_candle(candle: Candle, divisor: float) -> Candle:
+    """``candle`` with every price divided by ``divisor`` (itself when 1)."""
+    if divisor == 1.0 or divisor <= 0:
+        return candle
+    return Candle(
+        timestamp=candle.timestamp,
+        bid_open=candle.bid_open / divisor,
+        bid_close=candle.bid_close / divisor,
+        bid_high=candle.bid_high / divisor,
+        bid_low=candle.bid_low / divisor,
+        offer_open=candle.offer_open / divisor,
+        offer_close=candle.offer_close / divisor,
+        offer_high=candle.offer_high / divisor,
+        offer_low=candle.offer_low / divisor,
+        volume=candle.volume,
+    )
 
 
 @dataclass

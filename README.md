@@ -16,7 +16,7 @@ Every command below is also a `make` target — run `make help` for the full lis
 make setup
 
 # 2. Fill in the credentials
-#    Edit .env — set IG_API_KEY, IG_USERNAME, IG_PASSWORD, IG_ACCOUNT_ID
+#    Edit .env — set IG_ENV and the matching IG_DEMO_* / IG_LIVE_* credentials
 
 # 3. Start bot + web dashboard
 make run

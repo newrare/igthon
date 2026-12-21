@@ -53,6 +53,9 @@ async def main() -> None:
                 config=TradeConfig.from_settings(settings),
             )
             live = await svc.sync_open_positions()
+            if svc.sync_fetch_failed:
+                print("\nIG's position list could not be read — nothing reconciled.\n")
+                return
             print(
                 f"\nReconciled. IG reports {len(live)} epic(s) live: "
                 f"{sorted(live)}\n"

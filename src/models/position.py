@@ -62,7 +62,7 @@ class Position(Base):
     level_stop: Mapped[Decimal | None] = mapped_column(Numeric(12, 5))
     # Margin level frozen at open (break-even + noise margin). The trailing stop
     # is never parked between break-even and this level. See migration
-    # b3c4d5e6f7a8.
+    # 9f3a1c7e5b2d.
     level_margin: Mapped[Decimal | None] = mapped_column(Numeric(12, 5))
     # IG's minimum stop distance (price units, already padded by
     # ``strategy_stop_min_distance_margin``) captured from the dealing rules at
@@ -105,6 +105,23 @@ class Position(Base):
     # with a 0 threshold; a negative value caps a loss ("close as soon as it is
     # better than -20 €"). NULL = nothing armed. See migration a2b3c4d5e6f7.
     close_when_euro_above: Mapped[Decimal | None] = mapped_column(Numeric(10, 3))
+    # Manual book target of the daily basket (dashboard OPEN tile): the euro gain
+    # the whole book must clear to be closed, replacing the automatic +1 ATR15
+    # figure of ``basket`` / ``basketlock``. Written on every open leg of the
+    # book, so it survives a restart and dies with the series (the next basket
+    # opens new rows). NULL = automatic target. See migration 9f3a1c7e5b2d.
+    basket_target_euro: Mapped[Decimal | None] = mapped_column(Numeric(10, 3))
+    # What the ``basketguard`` limiter decided for this leg at its switch hour
+    # (13:00): "stop" (stop pulled under the leg's low), "cut" (closed against
+    # its five-day trend), "keep" / "unknown" (left on its far stop). A leg is
+    # judged once; the value is what makes that hold across a restart. NULL =
+    # not judged. See src/exit/zones/basketguard.py and migration b4c5d6e7f8a9.
+    basket_guard: Mapped[str | None] = mapped_column(String(10))
+    # Stop level frozen with a "stop" decision of ``basketguard``: the leg's low
+    # since the open, less a quarter ATR15, as it stood when the leg was judged.
+    # Kept so the stop is re-sent on that level only, never on a later low. NULL
+    # for every other decision. See migration c6d7e8f9a0b1.
+    basket_guard_stop: Mapped[Decimal | None] = mapped_column(Numeric(12, 5))
     euro: Mapped[Decimal | None] = mapped_column(Numeric(10, 3))
     # Worst-case euro risk at open: fill → initial BROKER stop × euro_per_point,
     # the loss actually paid when that stop fills (entry spread and broker cushion

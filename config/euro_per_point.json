@@ -1,124 +1,156 @@
 {
-  "generated_at": "2026-08-03T10:13:08+00:00",
+  "generated_at": "2026-11-27T16:16:09+00:00",
   "epics": {
     "CC.D.BO.UNC.IP": {
-      "euro_per_point": 3.96,
+      "euro_per_point": 5.485303,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 6.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914217,
       "name": "Soybean Oil ($6)"
     },
     "CC.D.CC.UNC.IP": {
-      "euro_per_point": 6.6,
+      "euro_per_point": 9.142172,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 10.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914217,
       "name": "Cacao New York (10$)"
     },
     "CC.D.CL.UEF.IP": {
-      "euro_per_point": 0.66,
+      "euro_per_point": 0.914217,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 1.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914217,
       "name": "Pétrole - US Brut Léger (1$)"
     },
     "CC.D.LCC.UNC.IP": {
-      "euro_per_point": 11.67175,
+      "euro_per_point": 11.97525,
       "quantity": 1.0,
       "currency": "GBP",
       "contract_size": 10.0,
-      "conversion_rate": 1.167175,
+      "conversion_rate": 1.197525,
       "name": "Cacao Londres (10£)"
     },
     "CC.D.LCO.UNC.IP": {
-      "euro_per_point": 6.6,
+      "euro_per_point": 9.142172,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 10.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914217,
       "name": "Pétrole - Brut Brent (10$)"
     },
     "CC.D.LKD.UNC.IP": {
-      "euro_per_point": 6.6,
+      "euro_per_point": 9.142172,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 10.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914217,
       "name": "Café Robusta (10$)"
     },
     "CC.D.LSU.UNC.IP": {
-      "euro_per_point": 33.0,
+      "euro_per_point": 45.710859,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 50.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914217,
       "name": "Sucre No 5 Londres (50$)"
     },
     "CC.D.NG.UNC.IP": {
-      "euro_per_point": 6.6,
+      "euro_per_point": 9.142172,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 10.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914217,
       "name": "Gaz naturel (10$)"
     },
     "CC.D.W.UNC.IP": {
-      "euro_per_point": 33.0,
+      "euro_per_point": 45.710859,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 50.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914217,
       "name": "Blé Chicago (50$)"
     },
     "CO.D.BO.FWM1.IP": {
-      "euro_per_point": 1.98,
+      "euro_per_point": 2.742652,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 3.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914217,
       "name": "Soybean Oil ($3)"
     },
     "CO.D.BO.FWM2.IP": {
-      "euro_per_point": 1.98,
+      "euro_per_point": 2.742652,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 3.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914217,
       "name": "Soybean Oil ($3)"
     },
-    "CO.D.C.FWM2.IP": {
-      "euro_per_point": 16.5,
+    "CO.D.BO.FWM3.IP": {
+      "euro_per_point": 2.742652,
+      "quantity": 1.0,
+      "currency": "USD",
+      "contract_size": 3.0,
+      "conversion_rate": 0.914217,
+      "name": "Soybean Oil ($3)"
+    },
+    "CO.D.BO.FWM4.IP": {
+      "euro_per_point": 2.742652,
+      "quantity": 1.0,
+      "currency": "USD",
+      "contract_size": 3.0,
+      "conversion_rate": 0.914217,
+      "name": "Soybean Oil ($3)"
+    },
+    "CO.D.C.FWM1.IP": {
+      "euro_per_point": 22.855429,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 25.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914217,
+      "name": "Maïs (25$)"
+    },
+    "CO.D.C.FWM2.IP": {
+      "euro_per_point": 22.855429,
+      "quantity": 1.0,
+      "currency": "USD",
+      "contract_size": 25.0,
+      "conversion_rate": 0.914217,
       "name": "Maïs (25$)"
     },
     "CO.D.C.FWM3.IP": {
-      "euro_per_point": 16.5,
+      "euro_per_point": 22.855429,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 25.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914217,
       "name": "Maïs (25$)"
     },
     "CS.D.AUDCAD.CFD.IP": {
-      "euro_per_point": 55000.0,
+      "euro_per_point": 64148.002271,
       "quantity": 1.0,
       "currency": "CAD",
       "contract_size": 100000.0,
-      "conversion_rate": 0.55,
+      "conversion_rate": 0.64148,
       "name": "AUD/CAD"
     },
+    "CS.D.AUDCHF.CFD.IP": {
+      "euro_per_point": 109304.788752,
+      "quantity": 1.0,
+      "currency": "CHF",
+      "contract_size": 100000.0,
+      "conversion_rate": 1.093048,
+      "name": "AUD/CHF"
+    },
     "CS.D.AUDCNH.CFD.IP": {
-      "euro_per_point": 9500.0,
+      "euro_per_point": 13735.79204,
       "quantity": 1.0,
       "currency": "CNH",
       "contract_size": 100000.0,
-      "conversion_rate": 0.095,
+      "conversion_rate": 0.137358,
       "name": "AUD/CNH"
     },
     "CS.D.AUDEUR.CFD.IP": {
@@ -130,75 +162,107 @@
       "name": "AUD/EUR"
     },
     "CS.D.AUDGBP.CFD.IP": {
-      "euro_per_point": 116717.498694,
+      "euro_per_point": 119753.002726,
       "quantity": 1.0,
       "currency": "GBP",
       "contract_size": 100000.0,
-      "conversion_rate": 1.167175,
+      "conversion_rate": 1.19753,
       "name": "AUD/GBP"
     },
     "CS.D.AUDJPY.CFD.IP": {
-      "euro_per_point": 700.0,
+      "euro_per_point": 572.908968,
       "quantity": 1.0,
       "currency": "JPY",
       "contract_size": 100000.0,
-      "conversion_rate": 0.007,
+      "conversion_rate": 0.005729,
       "name": "AUD/JPY"
     },
     "CS.D.AUDNZD.CFD.IP": {
-      "euro_per_point": 36000.0,
+      "euro_per_point": 49922.12149,
       "quantity": 1.0,
       "currency": "NZD",
       "contract_size": 100000.0,
-      "conversion_rate": 0.36,
+      "conversion_rate": 0.499221,
       "name": "AUD/NZD"
     },
     "CS.D.AUDSGD.CFD.IP": {
-      "euro_per_point": 45000.0,
+      "euro_per_point": 70834.322062,
       "quantity": 1.0,
       "currency": "SGD",
       "contract_size": 100000.0,
-      "conversion_rate": 0.45,
+      "conversion_rate": 0.708343,
       "name": "AUD/SGD"
     },
     "CS.D.AUDUSD.CFD.IP": {
-      "euro_per_point": 66000.0,
+      "euro_per_point": 91421.600401,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 100000.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914216,
       "name": "AUD/USD"
     },
-    "CS.D.CADCNH.CFD.IP": {
-      "euro_per_point": 9500.0,
-      "quantity": 1.0,
-      "currency": "CNH",
-      "contract_size": 100000.0,
-      "conversion_rate": 0.095,
-      "name": "CAD/CNH"
-    },
-    "CS.D.CADJPY.CFD.IP": {
-      "euro_per_point": 700.0,
+    "CS.D.BRLJPY.CFD.IP": {
+      "euro_per_point": 572.910938,
       "quantity": 1.0,
       "currency": "JPY",
       "contract_size": 100000.0,
-      "conversion_rate": 0.007,
+      "conversion_rate": 0.005729,
+      "name": "EMFX BRL/JPY"
+    },
+    "CS.D.CADCHF.CFD.IP": {
+      "euro_per_point": 109305.147179,
+      "quantity": 1.0,
+      "currency": "CHF",
+      "contract_size": 100000.0,
+      "conversion_rate": 1.093051,
+      "name": "CAD/CHF"
+    },
+    "CS.D.CADCNH.CFD.IP": {
+      "euro_per_point": 13736.027884,
+      "quantity": 1.0,
+      "currency": "CNH",
+      "contract_size": 100000.0,
+      "conversion_rate": 0.13736,
+      "name": "CAD/CNH"
+    },
+    "CS.D.CADJPY.CFD.IP": {
+      "euro_per_point": 572.959519,
+      "quantity": 1.0,
+      "currency": "JPY",
+      "contract_size": 100000.0,
+      "conversion_rate": 0.00573,
       "name": "CAD/JPY"
     },
+    "CS.D.CADNOK.CFD.IP": {
+      "euro_per_point": 9320.042332,
+      "quantity": 1.0,
+      "currency": "NOK",
+      "contract_size": 100000.0,
+      "conversion_rate": 0.0932,
+      "name": "CAD/NOK"
+    },
+    "CS.D.CFDSILVER.CFDSI.IP": {
+      "euro_per_point": 45.716066,
+      "quantity": 1.0,
+      "currency": "USD",
+      "contract_size": 50.0,
+      "conversion_rate": 0.914321,
+      "name": "Argent au comptant (5 000oz)"
+    },
     "CS.D.CFDSILVER.CFM.IP": {
-      "euro_per_point": 3.3,
+      "euro_per_point": 4.571607,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 5.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914321,
       "name": "Argent au comptant mini (500oz)"
     },
     "CS.D.CFEGOLD.CEF.IP": {
-      "euro_per_point": 0.66,
+      "euro_per_point": 0.914321,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 1.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914321,
       "name": "Spot Gold ($1)"
     },
     "CS.D.CFEGOLD.CFE.IP": {
@@ -210,140 +274,180 @@
       "name": "Or au comptant (Contrat 1€)"
     },
     "CS.D.CHFJPY.CFD.IP": {
-      "euro_per_point": 700.0,
+      "euro_per_point": 572.964115,
       "quantity": 1.0,
       "currency": "JPY",
       "contract_size": 100000.0,
-      "conversion_rate": 0.007,
+      "conversion_rate": 0.00573,
       "name": "CHF/JPY"
     },
     "CS.D.CNHJPY.CFD.IP": {
-      "euro_per_point": 700.0,
+      "euro_per_point": 572.964115,
       "quantity": 1.0,
       "currency": "JPY",
       "contract_size": 100000.0,
-      "conversion_rate": 0.007,
+      "conversion_rate": 0.00573,
       "name": "CNH/JPY"
     },
     "CS.D.CRYPTOB10.CFD.IP": {
-      "euro_per_point": 0.66,
+      "euro_per_point": 0.914322,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 1.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914322,
       "name": "Crypto 10 Index"
     },
     "CS.D.EURAUD.CFD.IP": {
-      "euro_per_point": 45000.0,
+      "euro_per_point": 60689.002242,
       "quantity": 1.0,
       "currency": "AUD",
       "contract_size": 100000.0,
-      "conversion_rate": 0.45,
+      "conversion_rate": 0.60689,
       "name": "EUR/AUD"
     },
     "CS.D.EURCAD.CFD.IP": {
-      "euro_per_point": 55000.0,
+      "euro_per_point": 64147.385032,
       "quantity": 1.0,
       "currency": "CAD",
       "contract_size": 100000.0,
-      "conversion_rate": 0.55,
+      "conversion_rate": 0.641474,
       "name": "EUR/CAD"
     },
     "CS.D.EURCHF.CFD.IP": {
-      "euro_per_point": 60000.0,
+      "euro_per_point": 109297.6207,
       "quantity": 1.0,
       "currency": "CHF",
       "contract_size": 100000.0,
-      "conversion_rate": 0.6,
+      "conversion_rate": 1.092976,
       "name": "EUR/CHF"
     },
     "CS.D.EURCNH.CFD.IP": {
-      "euro_per_point": 9500.0,
+      "euro_per_point": 13737.443118,
       "quantity": 1.0,
       "currency": "CNH",
       "contract_size": 100000.0,
-      "conversion_rate": 0.095,
+      "conversion_rate": 0.137374,
       "name": "EUR/CNH"
     },
+    "CS.D.EURCZK.CFD.IP": {
+      "euro_per_point": 4094.333443,
+      "quantity": 1.0,
+      "currency": "CZK",
+      "contract_size": 100000.0,
+      "conversion_rate": 0.040943,
+      "name": "EUR/CZK"
+    },
     "CS.D.EURGBP.CFD.IP": {
-      "euro_per_point": 116751.497916,
+      "euro_per_point": 119756.004327,
       "quantity": 1.0,
       "currency": "GBP",
       "contract_size": 100000.0,
-      "conversion_rate": 1.167515,
+      "conversion_rate": 1.19756,
       "name": "EUR/GBP"
     },
+    "CS.D.EURILS.CFD.IP": {
+      "euro_per_point": 27449.150449,
+      "quantity": 1.0,
+      "currency": "ILS",
+      "contract_size": 100000.0,
+      "conversion_rate": 0.274492,
+      "name": "EUR/ILS"
+    },
     "CS.D.EURJPY.CFD.IP": {
-      "euro_per_point": 700.0,
+      "euro_per_point": 572.964772,
       "quantity": 1.0,
       "currency": "JPY",
       "contract_size": 100000.0,
-      "conversion_rate": 0.007,
+      "conversion_rate": 0.00573,
       "name": "EUR/JPY"
     },
+    "CS.D.EURMXN.MINI.IP": {
+      "euro_per_point": 465.27523,
+      "quantity": 1.0,
+      "currency": "MXN",
+      "contract_size": 10000.0,
+      "conversion_rate": 0.046528,
+      "name": "EUR/MXN Mini"
+    },
     "CS.D.EURNZD.CFD.IP": {
-      "euro_per_point": 36000.0,
+      "euro_per_point": 49917.635901,
       "quantity": 1.0,
       "currency": "NZD",
       "contract_size": 100000.0,
-      "conversion_rate": 0.36,
+      "conversion_rate": 0.499176,
       "name": "EUR/NZD"
     },
+    "CS.D.EURPLN.CFD.IP": {
+      "euro_per_point": 22377.096594,
+      "quantity": 1.0,
+      "currency": "PLN",
+      "contract_size": 100000.0,
+      "conversion_rate": 0.223771,
+      "name": "EUR/PLN"
+    },
     "CS.D.EURSEK.CFD.IP": {
-      "euro_per_point": 8000.0,
+      "euro_per_point": 8905.829756,
       "quantity": 1.0,
       "currency": "SEK",
       "contract_size": 100000.0,
-      "conversion_rate": 0.08,
+      "conversion_rate": 0.089058,
       "name": "EUR/SEK"
     },
     "CS.D.EURSGD.CFD.IP": {
-      "euro_per_point": 45000.0,
+      "euro_per_point": 70839.841744,
       "quantity": 1.0,
       "currency": "SGD",
       "contract_size": 100000.0,
-      "conversion_rate": 0.45,
+      "conversion_rate": 0.708398,
       "name": "EUR/SGD"
     },
     "CS.D.EURUSD.CEF.IP": {
-      "euro_per_point": 66000.0,
+      "euro_per_point": 91432.207818,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 100000.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914322,
       "name": "EUR/USD "
     },
     "CS.D.EURUSD.CEFM.IP": {
-      "euro_per_point": 6600.0,
+      "euro_per_point": 9143.220782,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 10000.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914322,
       "name": "EUR/USD Mini"
     },
     "CS.D.GBPAUD.CFD.IP": {
-      "euro_per_point": 45000.0,
+      "euro_per_point": 60689.37056,
       "quantity": 1.0,
       "currency": "AUD",
       "contract_size": 100000.0,
-      "conversion_rate": 0.45,
+      "conversion_rate": 0.606894,
       "name": "GBP/AUD"
     },
     "CS.D.GBPCAD.CFD.IP": {
-      "euro_per_point": 55000.0,
+      "euro_per_point": 64147.590777,
       "quantity": 1.0,
       "currency": "CAD",
       "contract_size": 100000.0,
-      "conversion_rate": 0.55,
+      "conversion_rate": 0.641476,
       "name": "GBP/CAD"
     },
     "CS.D.GBPCHF.CFD.IP": {
-      "euro_per_point": 60000.0,
+      "euro_per_point": 109297.023405,
       "quantity": 1.0,
       "currency": "CHF",
       "contract_size": 100000.0,
-      "conversion_rate": 0.6,
+      "conversion_rate": 1.09297,
       "name": "GBP/CHF"
+    },
+    "CS.D.GBPCZK.CFD.IP": {
+      "euro_per_point": 4094.333443,
+      "quantity": 1.0,
+      "currency": "CZK",
+      "contract_size": 100000.0,
+      "conversion_rate": 0.040943,
+      "name": "GBP/CZK"
     },
     "CS.D.GBPEUR.CFD.IP": {
       "euro_per_point": 100000.0,
@@ -353,60 +457,108 @@
       "conversion_rate": 1.0,
       "name": "GBP/EUR"
     },
+    "CS.D.GBPILS.CFD.IP": {
+      "euro_per_point": 27455.443248,
+      "quantity": 1.0,
+      "currency": "ILS",
+      "contract_size": 100000.0,
+      "conversion_rate": 0.274554,
+      "name": "GBP/ILS"
+    },
     "CS.D.GBPJPY.CFD.IP": {
-      "euro_per_point": 700.0,
+      "euro_per_point": 573.026004,
       "quantity": 1.0,
       "currency": "JPY",
       "contract_size": 100000.0,
-      "conversion_rate": 0.007,
+      "conversion_rate": 0.00573,
       "name": "GBP/JPY"
     },
     "CS.D.GBPNZD.CFD.IP": {
-      "euro_per_point": 36000.0,
+      "euro_per_point": 49919.753995,
       "quantity": 1.0,
       "currency": "NZD",
       "contract_size": 100000.0,
-      "conversion_rate": 0.36,
+      "conversion_rate": 0.499198,
       "name": "GBP/NZD"
     },
+    "CS.D.GBPPLN.CFD.IP": {
+      "euro_per_point": 22376.821194,
+      "quantity": 1.0,
+      "currency": "PLN",
+      "contract_size": 100000.0,
+      "conversion_rate": 0.223768,
+      "name": "GBP/PLN"
+    },
     "CS.D.GBPSGD.CFD.IP": {
-      "euro_per_point": 45000.0,
+      "euro_per_point": 70848.373853,
       "quantity": 1.0,
       "currency": "SGD",
       "contract_size": 100000.0,
-      "conversion_rate": 0.45,
+      "conversion_rate": 0.708484,
       "name": "GBP/SGD"
     },
     "CS.D.GBPUSD.CFD.IP": {
-      "euro_per_point": 66000.0,
+      "euro_per_point": 91444.916554,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 100000.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914449,
       "name": "GBP/USD "
     },
+    "CS.D.INRJPY.CFD.IP": {
+      "euro_per_point": 573.026004,
+      "quantity": 1.0,
+      "currency": "JPY",
+      "contract_size": 100000.0,
+      "conversion_rate": 0.00573,
+      "name": "EMFX INR/JPY"
+    },
+    "CS.D.MXNJPY.CFD.IP": {
+      "euro_per_point": 573.026004,
+      "quantity": 1.0,
+      "currency": "JPY",
+      "contract_size": 100000.0,
+      "conversion_rate": 0.00573,
+      "name": "MXN/JPY"
+    },
+    "CS.D.NOKJPY.CFD.IP": {
+      "euro_per_point": 573.026004,
+      "quantity": 1.0,
+      "currency": "JPY",
+      "contract_size": 100000.0,
+      "conversion_rate": 0.00573,
+      "name": "NOK/JPY"
+    },
     "CS.D.NZDAUD.CFD.IP": {
-      "euro_per_point": 45000.0,
+      "euro_per_point": 60693.790722,
       "quantity": 1.0,
       "currency": "AUD",
       "contract_size": 100000.0,
-      "conversion_rate": 0.45,
+      "conversion_rate": 0.606938,
       "name": "NZD/AUD"
     },
     "CS.D.NZDCAD.CFD.IP": {
-      "euro_per_point": 55000.0,
+      "euro_per_point": 64149.031029,
       "quantity": 1.0,
       "currency": "CAD",
       "contract_size": 100000.0,
-      "conversion_rate": 0.55,
+      "conversion_rate": 0.64149,
       "name": "NZD/CAD"
     },
+    "CS.D.NZDCHF.CFD.IP": {
+      "euro_per_point": 109290.991089,
+      "quantity": 1.0,
+      "currency": "CHF",
+      "contract_size": 100000.0,
+      "conversion_rate": 1.09291,
+      "name": "NZD/CHF"
+    },
     "CS.D.NZDCNH.CFD.IP": {
-      "euro_per_point": 9500.0,
+      "euro_per_point": 13739.009651,
       "quantity": 1.0,
       "currency": "CNH",
       "contract_size": 100000.0,
-      "conversion_rate": 0.095,
+      "conversion_rate": 0.13739,
       "name": "NZD/CNH"
     },
     "CS.D.NZDEUR.CFD.IP": {
@@ -417,148 +569,276 @@
       "conversion_rate": 1.0,
       "name": "NZD/EUR"
     },
+    "CS.D.NZDGBP.CFD.IP": {
+      "euro_per_point": 119753.494617,
+      "quantity": 1.0,
+      "currency": "GBP",
+      "contract_size": 100000.0,
+      "conversion_rate": 1.197535,
+      "name": "NZD/GBP"
+    },
     "CS.D.NZDJPY.CFD.IP": {
-      "euro_per_point": 700.0,
+      "euro_per_point": 573.026004,
       "quantity": 1.0,
       "currency": "JPY",
       "contract_size": 100000.0,
-      "conversion_rate": 0.007,
+      "conversion_rate": 0.00573,
       "name": "NZD/JPY"
     },
     "CS.D.NZDUSD.CFD.IP": {
-      "euro_per_point": 66000.0,
+      "euro_per_point": 91444.916554,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 100000.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914449,
       "name": "NZD/USD"
     },
-    "CS.D.SGDJPY.CFD.IP": {
-      "euro_per_point": 700.0,
+    "CS.D.PLNJPY.CFD.IP": {
+      "euro_per_point": 573.026004,
       "quantity": 1.0,
       "currency": "JPY",
       "contract_size": 100000.0,
-      "conversion_rate": 0.007,
+      "conversion_rate": 0.00573,
+      "name": "PLN/JPY"
+    },
+    "CS.D.SEKJPY.CFD.IP": {
+      "euro_per_point": 573.026004,
+      "quantity": 1.0,
+      "currency": "JPY",
+      "contract_size": 100000.0,
+      "conversion_rate": 0.00573,
+      "name": "SEK/JPY"
+    },
+    "CS.D.SGDJPY.CFD.IP": {
+      "euro_per_point": 573.026004,
+      "quantity": 1.0,
+      "currency": "JPY",
+      "contract_size": 100000.0,
+      "conversion_rate": 0.00573,
       "name": "SGD/JPY"
     },
+    "CS.D.TRYJPY.CFD.IP": {
+      "euro_per_point": 573.026004,
+      "quantity": 1.0,
+      "currency": "JPY",
+      "contract_size": 100000.0,
+      "conversion_rate": 0.00573,
+      "name": "TRY/JPY"
+    },
     "CS.D.USDCAD.CFD.IP": {
-      "euro_per_point": 55000.0,
+      "euro_per_point": 64148.825275,
       "quantity": 1.0,
       "currency": "CAD",
       "contract_size": 100000.0,
-      "conversion_rate": 0.55,
+      "conversion_rate": 0.641488,
       "name": "USD/CAD"
     },
     "CS.D.USDCHF.CFD.IP": {
-      "euro_per_point": 60000.0,
+      "euro_per_point": 109290.573032,
       "quantity": 1.0,
       "currency": "CHF",
       "contract_size": 100000.0,
-      "conversion_rate": 0.6,
+      "conversion_rate": 1.092906,
       "name": "USD/CHF"
     },
     "CS.D.USDCNH.CFD.IP": {
-      "euro_per_point": 9500.0,
+      "euro_per_point": 13739.009651,
       "quantity": 1.0,
       "currency": "CNH",
       "contract_size": 100000.0,
-      "conversion_rate": 0.095,
+      "conversion_rate": 0.13739,
       "name": "USD/CNH"
     },
+    "CS.D.USDCZK.CFD.IP": {
+      "euro_per_point": 4094.417262,
+      "quantity": 1.0,
+      "currency": "CZK",
+      "contract_size": 100000.0,
+      "conversion_rate": 0.040944,
+      "name": "USD/CZK"
+    },
+    "CS.D.USDHUF.CFD.IP": {
+      "euro_per_point": 270.38756,
+      "quantity": 1.0,
+      "currency": "HUF",
+      "contract_size": 100000.0,
+      "conversion_rate": 0.002704,
+      "name": "USD/HUF"
+    },
+    "CS.D.USDILS.CFD.IP": {
+      "euro_per_point": 27455.443248,
+      "quantity": 1.0,
+      "currency": "ILS",
+      "contract_size": 100000.0,
+      "conversion_rate": 0.274554,
+      "name": "USD/ILS"
+    },
+    "CS.D.USDILS.MINI.IP": {
+      "euro_per_point": 2745.544325,
+      "quantity": 1.0,
+      "currency": "ILS",
+      "contract_size": 10000.0,
+      "conversion_rate": 0.274554,
+      "name": "USD/ILS Mini"
+    },
+    "CS.D.USDINR.CFD.IP": {
+      "euro_per_point": 914.449166,
+      "quantity": 1.0,
+      "currency": "USD",
+      "contract_size": 1000.0,
+      "conversion_rate": 0.914449,
+      "name": "EMFX USD/INR (Contrat 10$)"
+    },
     "CS.D.USDJPY.CFD.IP": {
-      "euro_per_point": 700.0,
+      "euro_per_point": 572.955087,
       "quantity": 1.0,
       "currency": "JPY",
       "contract_size": 100000.0,
-      "conversion_rate": 0.007,
+      "conversion_rate": 0.00573,
       "name": "USD/JPY"
     },
     "CS.D.USDNOK.CFD.IP": {
-      "euro_per_point": 10000.0,
+      "euro_per_point": 9320.528791,
       "quantity": 1.0,
       "currency": "NOK",
       "contract_size": 100000.0,
-      "conversion_rate": 0.1,
+      "conversion_rate": 0.093205,
       "name": "USD/NOK"
     },
+    "CS.D.USDPHP.CFD.IP": {
+      "euro_per_point": 914.298253,
+      "quantity": 1.0,
+      "currency": "USD",
+      "contract_size": 1000.0,
+      "conversion_rate": 0.914298,
+      "name": "EMFX USD/PHP (Contrat 10$)"
+    },
     "CS.D.USDSEK.CFD.IP": {
-      "euro_per_point": 8000.0,
+      "euro_per_point": 8905.909071,
       "quantity": 1.0,
       "currency": "SEK",
       "contract_size": 100000.0,
-      "conversion_rate": 0.08,
+      "conversion_rate": 0.089059,
       "name": "USD/SEK"
     },
     "CS.D.USDSGD.CFD.IP": {
-      "euro_per_point": 45000.0,
+      "euro_per_point": 70841.347261,
       "quantity": 1.0,
       "currency": "SGD",
       "contract_size": 100000.0,
-      "conversion_rate": 0.45,
+      "conversion_rate": 0.708413,
       "name": "USD/SGD"
     },
+    "CS.D.ZARJPY.CFD.IP": {
+      "euro_per_point": 572.966085,
+      "quantity": 1.0,
+      "currency": "JPY",
+      "contract_size": 100000.0,
+      "conversion_rate": 0.00573,
+      "name": "ZAR/JPY"
+    },
     "EN.D.CL.FWS1.IP": {
-      "euro_per_point": 6.6,
+      "euro_per_point": 9.14307,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 10.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914307,
       "name": "Pétrole - US Brut Léger (10$)"
     },
     "EN.D.CL.FWS2.IP": {
-      "euro_per_point": 6.6,
+      "euro_per_point": 9.14307,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 10.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914307,
+      "name": "Pétrole - US Brut Léger (10$)"
+    },
+    "EN.D.CL.FWS5.IP": {
+      "euro_per_point": 9.14307,
+      "quantity": 1.0,
+      "currency": "USD",
+      "contract_size": 10.0,
+      "conversion_rate": 0.914307,
       "name": "Pétrole - US Brut Léger (10$)"
     },
     "EN.D.HO.FWM1.IP": {
-      "euro_per_point": 1.386,
+      "euro_per_point": 1.920045,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 2.1,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914307,
       "name": "Fuel domestique (2.10$)"
     },
     "EN.D.HO.FWM2.IP": {
-      "euro_per_point": 1.386,
+      "euro_per_point": 1.92004,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 2.1,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914305,
       "name": "Fuel domestique (2.10$)"
     },
-    "EN.D.ICENG.FWS9.IP": {
-      "euro_per_point": 1.16749,
+    "EN.D.ICENG.FWS0.IP": {
+      "euro_per_point": 1.197505,
       "quantity": 1.0,
       "currency": "GBP",
       "contract_size": 1.0,
-      "conversion_rate": 1.16749,
+      "conversion_rate": 1.197505,
+      "name": "UK Natural Gas (ñ)"
+    },
+    "EN.D.ICENG.FWS1.IP": {
+      "euro_per_point": 1.197505,
+      "quantity": 1.0,
+      "currency": "GBP",
+      "contract_size": 1.0,
+      "conversion_rate": 1.197505,
+      "name": "UK Natural Gas (ñ)"
+    },
+    "EN.D.ICENG.FWS10.IP": {
+      "euro_per_point": 1.197505,
+      "quantity": 1.0,
+      "currency": "GBP",
+      "contract_size": 1.0,
+      "conversion_rate": 1.197505,
+      "name": "UK Natural Gas (ñ)"
+    },
+    "EN.D.ICENG.FWS11.IP": {
+      "euro_per_point": 1.197505,
+      "quantity": 1.0,
+      "currency": "GBP",
+      "contract_size": 1.0,
+      "conversion_rate": 1.197505,
+      "name": "UK Natural Gas (ñ)"
+    },
+    "EN.D.ICENG.FWS9.IP": {
+      "euro_per_point": 1.197505,
+      "quantity": 1.0,
+      "currency": "GBP",
+      "contract_size": 1.0,
+      "conversion_rate": 1.197505,
       "name": "UK Natural Gas (ñ)"
     },
     "EN.D.LCO.FWS4.IP": {
-      "euro_per_point": 6.6,
+      "euro_per_point": 9.142924,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 10.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914292,
       "name": "Pétrole - Brut Brent (10$)"
     },
     "IX.D.ASX.IFD.IP": {
-      "euro_per_point": 11.25,
+      "euro_per_point": 15.174092,
       "quantity": 1.0,
       "currency": "AUD",
       "contract_size": 25.0,
-      "conversion_rate": 0.45,
+      "conversion_rate": 0.606964,
       "name": "Australie 200 au comptant (25A$)"
     },
     "IX.D.ASX.IFM.IP": {
-      "euro_per_point": 2.25,
+      "euro_per_point": 3.034818,
       "quantity": 1.0,
       "currency": "AUD",
       "contract_size": 5.0,
-      "conversion_rate": 0.45,
+      "conversion_rate": 0.606964,
       "name": "Australie 200 au comptant (5$A)"
     },
     "IX.D.CAC.IDF.IP": {
@@ -618,27 +898,27 @@
       "name": "Allemagne 40 au comptant (5€)"
     },
     "IX.D.DOW.FWM2.IP": {
-      "euro_per_point": 1.32,
+      "euro_per_point": 1.828577,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 2.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914289,
       "name": "Wall Street (2$)"
     },
     "IX.D.DOW.FWS2.IP": {
-      "euro_per_point": 6.6,
+      "euro_per_point": 9.142886,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 10.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914289,
       "name": "Wall Street (10$)"
     },
     "IX.D.DOW.IEN.IP": {
-      "euro_per_point": 0.66,
+      "euro_per_point": 0.914289,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 1.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914289,
       "name": "Wall Street Cash (1$)"
     },
     "IX.D.DOW.IFE.IP": {
@@ -650,35 +930,35 @@
       "name": "Wall Street au comptant (1€)"
     },
     "IX.D.EMGMKT.IFM.IP": {
-      "euro_per_point": 6.6,
+      "euro_per_point": 9.141879,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 10.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914188,
       "name": "Emerging Markets Index ($10)"
     },
     "IX.D.EMGMKT.SING.IP": {
-      "euro_per_point": 0.66,
+      "euro_per_point": 0.914188,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 1.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914188,
       "name": "Emerging Markets Index ($1)"
     },
     "IX.D.FTSE.CFD.IP": {
-      "euro_per_point": 11.67405,
+      "euro_per_point": 11.9751,
       "quantity": 1.0,
       "currency": "GBP",
       "contract_size": 10.0,
-      "conversion_rate": 1.167405,
+      "conversion_rate": 1.19751,
       "name": "FTSE 100 au comptant (10£)"
     },
     "IX.D.FTSE.FWM1.IP": {
-      "euro_per_point": 2.33481,
+      "euro_per_point": 2.39502,
       "quantity": 1.0,
       "currency": "GBP",
       "contract_size": 2.0,
-      "conversion_rate": 1.167405,
+      "conversion_rate": 1.19751,
       "name": "FTSE 100 (2£)"
     },
     "IX.D.FTSE.IFE.IP": {
@@ -690,67 +970,75 @@
       "name": "FTSE 100 au comptant (1€)"
     },
     "IX.D.FTSE.IFM.IP": {
-      "euro_per_point": 2.33481,
+      "euro_per_point": 2.39502,
       "quantity": 1.0,
       "currency": "GBP",
       "contract_size": 2.0,
-      "conversion_rate": 1.167405,
+      "conversion_rate": 1.19751,
       "name": "FTSE 100 au comptant (2£)"
     },
     "IX.D.HANGSENG.IFM.IP": {
-      "euro_per_point": 0.9,
+      "euro_per_point": 1.167783,
       "quantity": 1.0,
       "currency": "HKD",
       "contract_size": 10.0,
-      "conversion_rate": 0.09,
+      "conversion_rate": 0.116778,
       "name": "Hong Kong HS50 au comptant (10HK)"
     },
-    "IX.D.HSTECH.FWM2.IP": {
-      "euro_per_point": 0.9,
+    "IX.D.HSTECH.FWM1.IP": {
+      "euro_per_point": 1.167783,
       "quantity": 1.0,
       "currency": "HKD",
       "contract_size": 10.0,
-      "conversion_rate": 0.09,
+      "conversion_rate": 0.116778,
+      "name": "Hong Kong Tech (HK10)"
+    },
+    "IX.D.HSTECH.FWM2.IP": {
+      "euro_per_point": 1.167782,
+      "quantity": 1.0,
+      "currency": "HKD",
+      "contract_size": 10.0,
+      "conversion_rate": 0.116778,
       "name": "Hong Kong Tech (HK10)"
     },
     "IX.D.HSTECH.FWM3.IP": {
-      "euro_per_point": 0.9,
+      "euro_per_point": 1.167782,
       "quantity": 1.0,
       "currency": "HKD",
       "contract_size": 10.0,
-      "conversion_rate": 0.09,
+      "conversion_rate": 0.116778,
       "name": "Hong Kong Tech (HK10)"
     },
     "IX.D.NASDAQ.FWM1.IP": {
-      "euro_per_point": 13.2,
+      "euro_per_point": 18.283742,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 20.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914187,
       "name": "US Tech 100 (20$)"
     },
     "IX.D.NASDAQ.FWS1.IP": {
-      "euro_per_point": 66.0,
+      "euro_per_point": 91.418709,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 100.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914187,
       "name": "US Tech 100 (100$)"
     },
     "IX.D.NASDAQ.IEN.IP": {
-      "euro_per_point": 0.66,
+      "euro_per_point": 0.914187,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 1.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914187,
       "name": "US Tech 100 au comptant (1$)"
     },
     "IX.D.NASDAQ.IFD.IP": {
-      "euro_per_point": 66.0,
+      "euro_per_point": 91.418709,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 100.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914187,
       "name": "US Tech 100 au comptant (100$)"
     },
     "IX.D.NASDAQ.IFE.IP": {
@@ -762,11 +1050,11 @@
       "name": "US Tech 100 au comptant (1€)"
     },
     "IX.D.NASDAQ.IFM.IP": {
-      "euro_per_point": 13.2,
+      "euro_per_point": 18.283742,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 20.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914187,
       "name": "US Tech 100 au comptant (20$)"
     },
     "IX.D.NASDAQ.IZE.IP": {
@@ -778,67 +1066,67 @@
       "name": "US Tech 100 au comptant (1€)"
     },
     "IX.D.NIKFUT.FWM1.IP": {
-      "euro_per_point": 0.66,
+      "euro_per_point": 0.914187,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 1.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914187,
       "name": "Japon 225 (1$)"
     },
     "IX.D.NIKFUT.FWM2.IP": {
-      "euro_per_point": 0.66,
+      "euro_per_point": 0.914187,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 1.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914187,
       "name": "Japon 225 (1$)"
     },
     "IX.D.NIKKEI.IFD.IP": {
-      "euro_per_point": 3.3,
+      "euro_per_point": 4.570935,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 5.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914187,
       "name": "Japon 225 au comptant (5$)"
     },
     "IX.D.NIKKEI.IFM.IP": {
-      "euro_per_point": 0.66,
+      "euro_per_point": 0.914187,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 1.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914187,
       "name": "Japon 225 au comptant (1$)"
     },
     "IX.D.SPTRD.FWM1.IP": {
-      "euro_per_point": 33.0,
+      "euro_per_point": 45.709354,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 50.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914187,
       "name": "US 500 (50$)"
     },
     "IX.D.SPTRD.FWS1.IP": {
-      "euro_per_point": 165.0,
+      "euro_per_point": 228.546772,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 250.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914187,
       "name": "US 500 (250$)"
     },
     "IX.D.SPTRD.IFD.IP": {
-      "euro_per_point": 165.0,
+      "euro_per_point": 228.546772,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 250.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914187,
       "name": "US 500 au comptant (250$)"
     },
     "IX.D.SPTRD.IFM.IP": {
-      "euro_per_point": 33.0,
+      "euro_per_point": 45.709354,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 50.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914187,
       "name": "US 500 au comptant (50$)"
     },
     "IX.D.SPTRD.IZE.IP": {
@@ -898,43 +1186,43 @@
       "name": "Weekend Oil - US Crude (E1)"
     },
     "IX.D.SUNDAX.IFMM.IP": {
-      "euro_per_point": 2.0,
-      "quantity": 2.0,
+      "euro_per_point": 1.0,
+      "quantity": 1.0,
       "currency": "EUR",
       "contract_size": 1.0,
       "conversion_rate": 1.0,
       "name": "Allemagne 40 au comptant – Weekend (1€)"
     },
     "IX.D.SUNDOW.IEN.IP": {
-      "euro_per_point": 0.66,
+      "euro_per_point": 0.914207,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 1.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914207,
       "name": "Weekend Wall Street Cash ($1)"
     },
     "IX.D.SUNEURUSD.CEF.IP": {
-      "euro_per_point": 6.6,
+      "euro_per_point": 9.142071,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 10.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914207,
       "name": "Weekend EUR/USD"
     },
     "IX.D.SUNFUN.IFE.IP": {
-      "euro_per_point": 2.0,
-      "quantity": 2.0,
+      "euro_per_point": 1.0,
+      "quantity": 1.0,
       "currency": "EUR",
       "contract_size": 1.0,
       "conversion_rate": 1.0,
       "name": "Weekend UK 100 Cash (E1)"
     },
     "IX.D.SUNNAS.IEN.IP": {
-      "euro_per_point": 0.66,
+      "euro_per_point": 0.914225,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 1.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914225,
       "name": "Weekend US Tech 100 ($1)"
     },
     "IX.D.StoxxBank.FNI2.IP": {
@@ -954,51 +1242,59 @@
       "name": "EU Stocks Banks Index (50 EUR)"
     },
     "IX.D.TAIWAN.IFM.IP": {
-      "euro_per_point": 13.2,
-      "quantity": 2.0,
+      "euro_per_point": 9.14231,
+      "quantity": 1.0,
       "currency": "USD",
       "contract_size": 10.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914231,
       "name": "Taiwan Index Cash ($10)"
     },
     "IX.D.TOPIX.IFU.IP": {
-      "euro_per_point": 0.66,
+      "euro_per_point": 0.914246,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 1.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914246,
       "name": "Tokyo First Section Index Cash ($1)"
     },
     "MT.D.GC.FWM4.IP": {
-      "euro_per_point": 21.912,
+      "euro_per_point": 30.35297,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 33.2,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914246,
       "name": "Or (33.20$)"
     },
     "MT.D.GC.FWS4.IP": {
-      "euro_per_point": 66.0,
+      "euro_per_point": 91.424609,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 100.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914246,
       "name": "Or (100$)"
     },
-    "MT.D.SI.FWM2.IP": {
-      "euro_per_point": 6.6,
+    "MT.D.SI.FWM1.IP": {
+      "euro_per_point": 9.142461,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 10.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914246,
+      "name": "Argent (10$)"
+    },
+    "MT.D.SI.FWM2.IP": {
+      "euro_per_point": 9.142461,
+      "quantity": 1.0,
+      "currency": "USD",
+      "contract_size": 10.0,
+      "conversion_rate": 0.914246,
       "name": "Argent (10$)"
     },
     "MT.D.SI.FWM3.IP": {
-      "euro_per_point": 6.6,
+      "euro_per_point": 9.142461,
       "quantity": 1.0,
       "currency": "USD",
       "contract_size": 10.0,
-      "conversion_rate": 0.66,
+      "conversion_rate": 0.914246,
       "name": "Argent (10$)"
     }
   }

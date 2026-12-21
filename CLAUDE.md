@@ -23,18 +23,18 @@ them over the raw command: they carry the project's rules (Markdown reformatted
 before the tests, `alembic current` printed after a migration, a single bot
 process at a time).
 
-| Task                | Command                                                            |
-| ------------------- | ------------------------------------------------------------------ |
-| First-time setup    | `make setup`                                                       |
-| Run bot + dashboard | `make run` (`status`/`stop`/`restart`)                             |
-| Follow the logs     | `make logs`                                                        |
-| Tests               | `make test` · `make test-cov`                                      |
-| Lint / format       | `make lint` · `make format` · `make fix`                           |
-| Pre-commit gate     | `make check`                                                       |
-| Align the Markdown  | `make docs`                                                        |
-| Migrations          | `make migrate` · `make revision M="…"`                             |
-| IG tools            | `make trace` · `make adopt` · `make crawl` · `make inspect EPIC=…` |
-| Research            | `make baseline` · `make research ARGS="build"` / `"analyze"`       |
+| Task                | Command                                                                             |
+| ------------------- | ----------------------------------------------------------------------------------- |
+| First-time setup    | `make setup`                                                                        |
+| Run bot + dashboard | `make run` (`status`/`stop`/`restart`)                                              |
+| Follow the logs     | `make logs`                                                                         |
+| Tests               | `make test` · `make test-cov`                                                       |
+| Lint / format       | `make lint` · `make format` · `make fix`                                            |
+| Pre-commit gate     | `make check`                                                                        |
+| Align the Markdown  | `make docs`                                                                         |
+| Migrations          | `make migrate` · `make revision M="…"`                                              |
+| IG tools            | `make trace` · `make adopt` · `make crawl` · `make inspect EPIC=…` · `make rescale` |
+| Research            | `make baseline` · `make research ARGS="build"` / `"analyze"`                        |
 
 Extra flags go through `ARGS`: `make test ARGS="-k signals"`.
 
@@ -88,6 +88,8 @@ src/
 ├── markets/                # MARCHÉS — market_scanner (build the epic list)
 │                           # + risk_tiers (pick the ~40 watched epics by euro risk tier)
 │                           # + catalog_crawler (static full catalog, resumable crawl)
+│                           # + market_hours (IG's published trading hours per epic, display only)
+│                           # + session_hours (closes learned from candles: fallback + cross-check)
 ├── entry/                  # OUVERTURE — EntryStrategy → EntryIntent (direction only)
 │   ├── base.py · open_donchian.py · open_projection.py · open_ranking.py
 ├── stops/                  # ARRÊT — StopDistance.initial_stop() (drives sizing)

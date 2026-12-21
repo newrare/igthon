@@ -174,12 +174,14 @@ from the picker, and answered with a **400** — including when they are only
 inherited from `.env` rather than requested, since a plain "backtest this week"
 call must not quietly replay something else:
 
-| Selector          | Name           | Why                                                                                                                    |
-| ----------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `OPEN_STRATEGY`   | `open_manual`  | waits for a human order — there is no signal to replay                                                                 |
-| `OPEN_STRATEGY`   | `open_testing` | opens unconditionally — replaying it tests nothing                                                                     |
-| `CLOSE_ZONESTART` | `smartgroup`   | decides for the whole book from the scheduler's cross-position pre-pass (`plan_group`), which the engine does not have |
-| `CLOSE_ZONESTART` | `basket`       | closes the whole book from the same pre-pass — a replay would never close the basket                                   |
+| Selector          | Name           | Why                                                                                                                     |
+| ----------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `OPEN_STRATEGY`   | `open_manual`  | waits for a human order — there is no signal to replay                                                                  |
+| `OPEN_STRATEGY`   | `open_testing` | opens unconditionally — replaying it tests nothing                                                                      |
+| `CLOSE_ZONESTART` | `smartgroup`   | decides for the whole book from the scheduler's cross-position pre-pass (`plan_group`), which the engine does not have  |
+| `CLOSE_ZONESTART` | `basket`       | closes the whole book from the same pre-pass — a replay would never close the basket                                    |
+| `CLOSE_ZONESTART` | `basketlock`   | banks and locks the book from the same pre-pass — a replay would never lock it                                          |
+| `CLOSE_ZONESTART` | `basketguard`  | judges each leg from the same pre-pass and a week-old price from the candle store — a replay would never limit the book |
 
 When one of them *is* the live value, the page still lists it — hiding it would
 leave you wondering why the page disagrees with `.env` — but as a **disabled**
@@ -267,8 +269,9 @@ It writes `BACKTEST_CONTRACT_FILE` (default `./config/euro_per_point.json`):
 the bot would actually open** — `minDealSize × contractSize × quote→EUR rate`,
 i.e. exactly what [tools.py](../src/utils/tools.py) `euro_per_point()` resolves at
 open — so a backtest euro is comparable with a live one. It carries the same
-caveat as the live figure: IG's `exchangeRate` is a reference rate, so expect the
-order of magnitude on a foreign quote, not the cent. The other fields are
+caveat as the live figure: the quote→EUR rate is IG's reference rate
+(`1 / baseExchangeRate`; the `exchangeRate` field is stale and only a fallback), so
+expect within about 1 % on a foreign quote, not the cent. The other fields are
 informational, for auditing an entry against
 `python -m src.scripts.inspect_market <epic>`.
 

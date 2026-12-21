@@ -13,6 +13,11 @@ background worker drains the queue while respecting the IG rate limits enforced 
 - **Transient errors** (HTTP 5xx, network) on idempotent GET calls are retried up to
   ``max_attempts`` times. A call that fails ``max_attempts`` times is marked ``ERROR``
   (logged) and never re-presented to the API.
+- **Network outages** (no HTTP answer at all: DNS, connection, timeout) are a state
+  of the host, not a failure of the call. The first call that hits one announces it
+  once (WARNING) and retries with a growing delay; until IG answers again every other
+  read fails fast and quietly, and the recovery is announced once (INFO). A write
+  that could not be sent is still an ERROR.
 - **Writes** (POST/PUT/DELETE) and **client errors** (HTTP 4xx) are never retried —
   re-sending an order risks a double execution, and a 4xx will not be fixed by a retry.
 - **Probe calls** (``suppress_error_logging=True``, used for batch bisection) are never
@@ -34,7 +39,11 @@ from enum import IntEnum, StrEnum
 from itertools import count
 from typing import TYPE_CHECKING
 
-from src.core.api.client import MARKET_ORDER_NOT_SUPPORTED_CODE
+from src.core.api.client import (
+    MARKET_ORDER_NOT_SUPPORTED_CODE,
+    describe_error,
+    is_network_error,
+)
 from src.core.api_guard import _QUOTA_EXCEEDED_CODES
 from src.core.recorder import log_api_error
 
@@ -173,6 +182,7 @@ class APIQueue:
         *,
         max_attempts: int = 3,
         retry_margin_seconds: int = 5,
+        network_retry_delay_seconds: float = 2.0,
         recent_size: int = 50,
         errors_size: int = 100,
     ) -> None:
@@ -180,6 +190,13 @@ class APIQueue:
         self._guard = guard
         self._max_attempts = max_attempts
         self._retry_margin = retry_margin_seconds
+        self._network_retry_delay = network_retry_delay_seconds
+
+        # Network outage state (see the module docstring). ``_outage_probe_seq``
+        # is the call that discovered the outage — the only one that retries.
+        self._offline_since: datetime | None = None
+        self._outage_probe_seq: int | None = None
+        self._offline_failures = 0
 
         self._queue: asyncio.PriorityQueue = asyncio.PriorityQueue()
         self._seq = count(1)
@@ -451,6 +468,8 @@ class APIQueue:
 
         # Success
         self._running_call = None
+        if self._offline_since is not None:
+            self._note_network_back()
         call.status = QueueStatus.DONE
         call.finished_at = datetime.now(UTC)
         self._succeeded += 1
@@ -507,6 +526,11 @@ class APIQueue:
             self._enqueue(call)
             return
 
+        # No HTTP answer at all: the host is offline. Only the call that found
+        # the outage keeps retrying; the others fail fast until IG answers again.
+        network = is_network_error(exc)
+        outage_probe = network and self._note_network_failure(call, exc)
+
         # Transient (5xx / network) on an idempotent, non-probe GET → retry.
         is_transient = status is None or status >= 500
         retriable = (
@@ -514,22 +538,28 @@ class APIQueue:
             and not call.suppress_error_logging
             and is_transient
             and call.attempts < call.max_attempts
+            and (outage_probe or not network)
         )
         if retriable:
             self._retried += 1
-            logger.warning(
+            (logger.debug if network else logger.warning)(
                 "APIQueue: transient error on %s (attempt %d/%d): %s",
                 call.label,
                 call.attempts,
                 call.max_attempts,
-                exc,
+                describe_error(exc),
             )
+            if network:
+                # Retrying at once only repeats the same failure (three attempts
+                # used to land within the same millisecond). Nothing else can
+                # reach IG meanwhile, so holding the worker costs nothing.
+                await asyncio.sleep(self._network_retry_delay * call.attempts)
             self._enqueue(call)
             return
 
         # Give up: write, client error, probe, or 3-strike GET. Never re-presented.
         call.status = QueueStatus.ERROR
-        call.last_error = str(exc)
+        call.last_error = describe_error(exc)
         call.finished_at = datetime.now(UTC)
         self._failed += 1
         # A 404 on an ``expect_not_found`` call is a legitimate outcome the caller
@@ -545,7 +575,12 @@ class APIQueue:
             and ig_code == MARKET_ORDER_NOT_SUPPORTED_CODE
         )
         expected = expected_missing or expected_rejection
-        if call.suppress_error_logging:
+        # A read lost to a network outage: the outage itself is already
+        # announced, and the periodic jobs ask again on their next tick.
+        offline_read = network and call.method == "GET"
+        if offline_read:
+            self._offline_failures += 1
+        if call.suppress_error_logging or offline_read:
             log_fn = logger.debug
         elif expected:
             log_fn = logger.warning
@@ -557,16 +592,47 @@ class APIQueue:
             call.method,
             call.endpoint,
             call.attempts,
-            exc,
+            describe_error(exc),
         )
-        # Probes and expected outcomes (404 lookups, recoverable MARKET rejections)
-        # are not actionable failures — keep them out of the error log so it only
-        # surfaces real failures.
-        if not call.suppress_error_logging and not expected:
+        # Probes, expected outcomes (404 lookups, recoverable MARKET rejections)
+        # and reads lost to a network outage are not actionable failures — keep
+        # them out of the error log so it only surfaces real failures.
+        if not call.suppress_error_logging and not expected and not offline_read:
             self._record_error(call, exc, status, ig_code)
         if not call.future.done():
             call.future.set_exception(exc)
         self._record_recent(call)
+
+    def _note_network_failure(self, call: QueuedCall, exc: Exception) -> bool:
+        """Register a call that got no HTTP answer; announce a new outage once.
+
+        Returns whether ``call`` is the one that discovered the outage, i.e. the
+        only one allowed to retry while the host is offline.
+        """
+        if self._offline_since is None:
+            self._offline_since = datetime.now(UTC)
+            self._outage_probe_seq = call.seq
+            self._offline_failures = 0
+            logger.warning(
+                "APIQueue: network unreachable — %s got no answer (%s). Reads "
+                "fail fast until IG answers again",
+                call.label,
+                describe_error(exc),
+            )
+        return call.seq == self._outage_probe_seq
+
+    def _note_network_back(self) -> None:
+        """Announce the end of a network outage and clear its state."""
+        since = self._offline_since
+        self._offline_since = None
+        self._outage_probe_seq = None
+        if since is None:
+            return
+        logger.info(
+            "APIQueue: network back after %.0fs — %d read(s) dropped meanwhile",
+            (datetime.now(UTC) - since).total_seconds(),
+            self._offline_failures,
+        )
 
     async def _wait_for_unblock(self) -> None:
         """Sleep until the guard's block cooldown elapses (+ configured margin)."""
@@ -614,7 +680,7 @@ class APIQueue:
                 version=call.version,
                 http_status=status,
                 ig_error_code=ig_code or "",
-                error=str(exc),
+                error=describe_error(exc),
                 attempts=call.attempts,
                 total_attempts=call.total_attempts,
                 priority=call.priority,
@@ -633,6 +699,6 @@ class APIQueue:
             http_status=status,
             ig_error_code=ig_code,
             attempts=call.attempts,
-            error=str(exc),
+            error=describe_error(exc),
             label=call.label,
         )

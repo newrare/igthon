@@ -34,6 +34,8 @@ igthon/
 │   ├── markets/            # MARCHÉS — build the tradeable epic list
 │   │   ├── market_scanner.py  # Daily discovery (search terms + watchlists)
 │   │   ├── risk_tiers.py      # Which ~40 of them to watch: euro ladder funded by the day's P&L
+│   │   ├── market_hours.py    # Trading hours IG publishes, per epic (config/market_hours.json, display only)
+│   │   ├── session_hours.py   # Daily market closes learned from the candle history (fallback + cross-check)
 │   │   └── catalog_crawler.py # Static full catalog — resumable /marketnavigation crawl
 │   ├── entry/              # OUVERTURE — entry strategies (open decision only)
 │   │   ├── base.py            # EntryStrategy → EntryIntent (direction, NO exit levels)
@@ -210,9 +212,11 @@ All calls to the IG REST API are routed through `APIQueue` (`core/api_queue.py`)
 
 ```
 APIQueue (single async worker)
-  └─ respects APIGuard limits (30 req/min, 20 req/s)
-  └─ retries transient failures (3 attempts, exponential backoff)
+  └─ respects APIGuard limits (25 req/min, 20 req/s)
+  └─ retries transient failures on reads (3 attempts)
   └─ waits on quota blocks and resumes automatically
+  └─ network outage: announced once, the call that found it retries with a
+     growing delay, other reads fail fast until IG answers again
 ```
 
 This ensures the bot never exceeds IG rate limits even when multiple components

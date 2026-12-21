@@ -16,7 +16,7 @@ heartbeat for when streaming is off or the feed goes silent. See
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
@@ -26,12 +26,13 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from src.core.api.client import IGAPIError, IGClient
+from src.core.api.client import IGAPIError, IGClient, describe_error
 from src.core.api_queue import APIQueue, Priority
 from src.core.config import Settings
 from src.core.reading import MIN_REGIME_MINUTES, CurveReading, Regime
 from src.core.recorder import Recorder
 from src.core.signals import SignalBook
+from src.core.suspend import SuspendWatch, format_duration
 from src.entry import ENTRY_STRATEGIES, EntryIntent, EntryStrategy, get_entry_strategy
 from src.execution.gates import (
     RECOVERY_REVERT_REASON_OPEN,
@@ -56,10 +57,18 @@ from src.exit import (
 from src.exit.zones.base import DayBook
 from src.feed.candle_store import CandleStore
 from src.feed.market_data import MarketDataService
-from src.feed.price_buffer import DEFAULT_MAX_CANDLES, EpicBuffer, PriceBuffer
+from src.feed.price_buffer import (
+    DEFAULT_MAX_CANDLES,
+    EpicBuffer,
+    PriceBuffer,
+    rescale_candle,
+    stream_price_divisor,
+)
 from src.markets.catalog_crawler import CatalogCrawler, CatalogProgress
+from src.markets.market_hours import MarketHours, find_divergences
 from src.markets.market_scanner import MarketInfo, MarketScanner
 from src.markets.risk_tiers import RiskTier, select_by_risk_tier, tier_for_pnl
+from src.markets.session_hours import SessionHours, learn_session_closes
 from src.models.day import Day, DayState
 from src.models.epic import Epic
 from src.models.job_preference import JobPreference
@@ -142,12 +151,17 @@ class GroupBookSnapshot:
         gate_euro: The threshold ``total_euro`` must exceed to arm the tightening.
         armed: True when the gate was cleared and the stops were pushed.
         at: UTC moment the valuation was computed.
+        basket_target: True when the close is a ``basket*`` one, whose
+            ``gate_euro`` is the book target the user may edit.
+        target_manual: True when that target was set by hand.
     """
 
     total_euro: float
     gate_euro: float
     armed: bool
     at: datetime
+    basket_target: bool = False
+    target_manual: bool = False
 
 
 # Reserved ``JobPreference`` key persisting the auto-open switch. Deliberately
@@ -162,6 +176,12 @@ AUTO_OPEN_PREF_KEY = "auto_open"
 # ordinary gate refusal — the user set this one themselves and wants to see what
 # it cost them.
 AUTO_OPEN_REFUSAL = "Auto-open disabled for today"
+
+# Age (minutes) past which a buffer's newest candle no longer describes the
+# present, for the rolling selector (see ``_is_live_buffer``). A quiet market
+# skips a minute now and then and the laptop feed drops for a few; ten minutes
+# clears both while staying far below a market that left the watch list.
+LIVE_BUFFER_MINUTES = 10
 
 # Accepted ``OPEN_MODE`` values. ``auto`` places the order the entry strategy
 # asked for; ``notify`` records it as a signal for the user to act on (or not).
@@ -418,13 +438,40 @@ class BotScheduler:
         # stored ``euro`` figures were last refreshed from IG). Surfaced on the
         # dashboard so the displayed P&L carries its "as of" time.
         self._positions_synced_at: datetime | None = None
+        # Measures host suspends (laptop sleep) between two health checks.
+        self._suspend_watch = SuspendWatch()
+        # A suspend may have swallowed fixed-time slots (07:30 epic refresh, the
+        # hourly tradable refresh, the 18:00 summary): replay them once the
+        # network is back. The task reference keeps the replay from being
+        # garbage-collected mid-run.
+        self._catch_up_due = False
+        self._catch_up_task: asyncio.Task | None = None
+        # Single-flight for the epic discovery (about 30 market searches).
+        self._epic_refresh_lock = asyncio.Lock()
         # Last whole-book valuation at the planned stops, from the group pre-pass
         # of the monitoring loop. None when there is nothing to value (no open
         # position, no group-aware profile, or a book the pre-pass could not
         # price / a disarmed plan whose partial sum means nothing).
         self._group_book: GroupBookSnapshot | None = None
+        # Daily market closes learned from the candle history (IG exposes no
+        # schedule). Informative only — shown on the dashboard, never a gate.
+        self._session_hours = SessionHours()
+        # Trading hours IG publishes, read from ``market_hours_file``. The main
+        # source of the dashboard's market close; the learned closes above cover
+        # the markets it does not list and cross-check the ones it does.
+        self._market_hours = MarketHours()
         # Epics that returned 403 on /prices — skipped until next hourly refresh
         self._pricing_blacklist: set[str] = set()
+        # Epics whose automatic order the broker refused today (rolling
+        # selector): not tried again before tomorrow, so a market IG keeps
+        # bouncing costs one order a day instead of one per selection tick.
+        self._broker_refused: set[str] = set()
+        self._broker_refused_day: date | None = None
+        # Last time the stream's missing reference prices were fetched.
+        self._reference_fetch_at: datetime | None = None
+        # Dealing-scale price of each epic (REST snapshot bid), as handed to the
+        # stream; also used to bring rehydrated buffers back to that scale.
+        self._reference_prices: dict[str, float] = {}
 
         # Auto-open switch (the big dashboard button). When False the bot opens
         # NOTHING on its own — every automatic open is refused whatever the
@@ -447,6 +494,9 @@ class BotScheduler:
         self._basket_review_day: date | None = None
         # Day the ``basket`` 17:30 close alert was last notified (one per day).
         self._basket_alert_day: date | None = None
+        # Five-day trend of a market, per (epic, reference instant), read once
+        # from the candle store for the ``basketguard`` judgement.
+        self._trend_cache: dict[tuple[str, datetime], float | None] = {}
 
         self._scanner = MarketScanner(
             client=client,
@@ -623,7 +673,11 @@ class BotScheduler:
         (They were once added before the pause loop, so they were paused and the
         promised startup work never happened.)
 
-        Two families, in firing order:
+        Three families, in firing order:
+
+        0. **Market hours** (+5 s, then every 24 h) — IG's published hours and
+           the daily closes learned from the stored candles
+           (``_refresh_session_hours``). Local data only.
 
         1. **Discovery** (+15 s / +30 s) — an immediate epic crawl and tradable
            refresh so a mid-session launch doesn't wait for the next 07:30 / hour
@@ -662,6 +716,18 @@ class BotScheduler:
             run_date=now + timedelta(seconds=60),
             id="startup_candle_purge",
             name="Candle dump and purge on startup (once a day)",
+        )
+        # Market hours: IG's published hours (a local file) and the closes
+        # learned from the candle history. Local data only (no IG call), about a
+        # second of work, so it runs on every startup and again every 24 h for a
+        # bot left running.
+        self._scheduler.add_job(
+            self._refresh_session_hours,
+            "interval",
+            hours=24,
+            next_run_time=now + timedelta(seconds=5),
+            id="refresh_session_hours",
+            name="Load published market hours and learn closes from candles",
         )
 
     async def _startup_daily_reset(self) -> None:
@@ -1264,6 +1330,16 @@ class BotScheduler:
         """Last whole-book valuation at the planned stops, or None if unavailable."""
         return self._group_book
 
+    @property
+    def market_hours(self) -> MarketHours:
+        """Trading hours IG publishes, per epic (empty until loaded)."""
+        return self._market_hours
+
+    @property
+    def session_hours(self) -> SessionHours:
+        """Daily market closes learned from the candle history (may be empty)."""
+        return self._session_hours
+
     # ------------------------------------------------------------------
     # Epic list persistence (survives restarts)
     # ------------------------------------------------------------------
@@ -1308,6 +1384,11 @@ class BotScheduler:
 
         if names:
             self._all_epics = names
+            # SQLite hands the UTC timestamp back naive; left as such the
+            # dashboard read it as local time and showed the refresh an hour
+            # (two in summer) early.
+            if last is not None and last.tzinfo is None:
+                last = last.replace(tzinfo=UTC)
             self._epic_last_refresh = last
             logger.info(
                 "Restored %d epics from database (last refresh: %s)",
@@ -1476,6 +1557,8 @@ class BotScheduler:
                     loaded += 1
             except Exception as exc:
                 logger.warning("Buffer rehydration failed for %s: %s", epic, exc)
+        # Rows stored before 2026-11-20 may be on the feed's scale.
+        self._buffers_to_dealing_scale(epics)
         if loaded:
             logger.info(
                 "Buffer rehydrated from DB: %d / %d epics had candles for today",
@@ -1566,23 +1649,31 @@ class BotScheduler:
         in ``_all_epics``; the tradable list is refreshed separately via
         ``_refresh_tradable_epics`` at 08:00.
         """
-        logger.info("Starting daily epic list refresh")
-        try:
-            epics = await self._scanner.get_tradeable_epics()
-        except Exception as exc:
-            logger.error("Epic list refresh failed: %s", exc)
+        # Single-flight: at startup the catch-up replay (t+0) and the startup
+        # job (t+15 s) both land here, and two discoveries at once are ~60
+        # searches in a burst — IG answered 403 exceeded-api-key-allowance and
+        # the guard blocked every call, orders included, for two minutes.
+        if self._epic_refresh_lock.locked():
+            logger.info("Epic list refresh already running — not started twice")
             return
+        async with self._epic_refresh_lock:
+            logger.info("Starting daily epic list refresh")
+            try:
+                epics = await self._scanner.get_tradeable_epics()
+            except Exception as exc:
+                logger.error("Epic list refresh failed: %s", exc)
+                return
 
-        if not epics:
-            logger.warning("Epic discovery returned 0 epics — keeping current list")
-            return
+            if not epics:
+                logger.warning("Epic discovery returned 0 epics — keeping current list")
+                return
 
-        self._all_epics = epics
-        self._epic_last_refresh = datetime.now(UTC)
-        await self._persist_epic_list(epics, self._epic_last_refresh)
-        logger.info("Epic list refreshed: %d epics discovered", len(epics))
-        self._recorder.info(f"Daily epic refresh: {len(epics)} epics")
-        await self._record_job_run("refresh_epic_list")
+            self._all_epics = epics
+            self._epic_last_refresh = datetime.now(UTC)
+            await self._persist_epic_list(epics, self._epic_last_refresh)
+            logger.info("Epic list refreshed: %d epics discovered", len(epics))
+            self._recorder.info(f"Daily epic refresh: {len(epics)} epics")
+            await self._record_job_run("refresh_epic_list")
 
     async def _crawl_market_catalog(self) -> None:
         """Build/refresh the static market catalog from IG's navigation tree.
@@ -1857,6 +1948,20 @@ class BotScheduler:
         # Keep the snapshot so the risk tier can re-pick the watched set intra-day
         # from the same data instead of spending a fresh batch of API calls.
         self._market_infos = infos
+        # The same snapshot is the dealing-scale reference the stream is measured
+        # against: IG streams some markets in points, and a stop computed from
+        # such candles is refused by the broker (see ``set_reference_prices``).
+        self._reference_prices.update(
+            {m.epic: m.bid for m in infos if m.bid and m.bid > 0}
+        )
+        if self._streaming is not None:
+            self._streaming.set_reference_prices(
+                {m.epic: m.bid for m in infos if m.bid and m.bid > 0}
+            )
+        # Candles buffered before the snapshot was known (rehydrated from rows
+        # stored on the feed's scale, or streamed in the first seconds) are
+        # brought back to the dealing scale now.
+        self._buffers_to_dealing_scale(self._buffer.tracked_epics)
         self._pricing_blacklist.clear()
         await self._rebuild_tradable_set(infos)
         logger.debug("Pricing blacklist cleared by the tradable refresh")
@@ -2098,15 +2203,175 @@ class BotScheduler:
         client down and re-subscribes every epic). When connected, fall back to
         the per-epic repair that re-subscribes a missing/stalled open-position
         feed. A no-op when streaming is disabled (``self._streaming is None``).
+
+        It also reports a host suspend: the frozen process logs nothing, so the
+        sleep itself was invisible and only its side effects (missed jobs, DNS
+        errors on resume) showed up.
         """
+        frozen = self._suspend_watch.check()
+        if frozen:
+            logger.warning(
+                "Host was suspended for %s since the last health check — the bot "
+                "was frozen: no job ran and no stop was trailed meanwhile",
+                format_duration(frozen),
+            )
+            self._catch_up_due = True
         streaming = self._streaming
         if streaming is None:
+            self._replay_missed_jobs()
             return
         if not streaming.is_connected:
             logger.warning("Streaming health: session down — forcing reconnect")
             await streaming.ensure_connected()
             return
+        # The feed is up, so the network is: safe to replay what the suspend
+        # swallowed (a replay during a DarkWake would only fail on DNS).
+        self._replay_missed_jobs()
         await self._ensure_open_epics_streamed()
+
+    def _replay_missed_jobs(self) -> None:
+        """Start the fixed-time catch-up once after a host suspend.
+
+        APScheduler drops a run that is more than a second late, so a slot that
+        fell inside a suspend was lost for the day (observed: the 07:30 epic
+        refresh on 2026-11-24, the 18:00 summary on 2026-11-23).
+        :meth:`run_catch_up` compares each job's last scheduled slot with its
+        last recorded run, so it only replays what was really missed. Runs in
+        the background: the epic refresh is slow and must not hold the watchdog.
+        """
+        if not self._catch_up_due:
+            return
+        if self._catch_up_task is not None and not self._catch_up_task.done():
+            return
+        self._catch_up_due = False
+        self._catch_up_task = asyncio.create_task(self.run_catch_up())
+
+    def _drop_outdated_buffers(self) -> None:
+        """Drop from each buffer the candles of an earlier stay on the watch list.
+
+        The buffer is a rolling window of ``max_candles`` one-minute candles, but
+        only for a market that is being streamed. The watched list moves with the
+        risk tier: a market dropped at 10:06 keeps its candles as they were, and
+        when it is picked again the next morning its buffer still ends at 10:06
+        the day before. Every reading of it is then a reading of yesterday — on
+        2026-11-05, -17 and -19 the basket was chosen at 08:00 from such buffers,
+        because their last candle fell inside the 10:00–11:00 window, and the
+        orders were priced on yesterday's levels.
+
+        A silence longer than the window itself (``max_candles`` minutes) can
+        only be such a break — a continuously fed buffer never holds one. The
+        candles before the most recent break are dropped; when the break is
+        still running (nothing printed since), the buffer is emptied and refills
+        from the live feed. A shorter silence (a feed outage, a lunch break, a
+        thin market skipping minutes) is left alone; :meth:`_is_live_buffer`
+        keeps such a market out of the ranking until it prints again.
+        """
+        window = timedelta(minutes=self._buffer.max_candles)
+        now = datetime.now(UTC)
+        for epic in self._tradable_epics:
+            buf = self._buffer.get(epic)
+            if not buf or not buf.candles:
+                continue
+            candles = buf.candles
+            if now - candles[-1].timestamp > window:
+                keep_from = len(candles)
+            else:
+                keep_from = 0
+                for i in range(len(candles) - 1, 0, -1):
+                    if candles[i].timestamp - candles[i - 1].timestamp > window:
+                        keep_from = i
+                        break
+            if not keep_from:
+                continue
+            logger.info(
+                "Buffer of %s: %d candle(s) up to %s predate a break longer than "
+                "the %d-candle window — dropped",
+                epic,
+                keep_from,
+                candles[keep_from - 1].timestamp.isoformat(timespec="minutes"),
+                self._buffer.max_candles,
+            )
+            for _ in range(keep_from):
+                candles.popleft()
+
+    def _buffers_to_dealing_scale(self, epics: list[str]) -> None:
+        """Bring the buffered candles of ``epics`` back to the dealing scale.
+
+        The stream rescales each candle as it arrives, but a buffer can still
+        hold candles on the feed's scale: rehydrated from rows stored before the
+        stream did so, or received before any reference price was known. Each
+        candle is measured on its own against the epic's snapshot price
+        (:func:`~src.feed.price_buffer.stream_price_divisor`), so a buffer mixing
+        both scales comes out consistent. A no-op for an epic with no reference
+        price or nothing to change.
+        """
+        for epic in epics:
+            reference = self._reference_prices.get(epic)
+            buf = self._buffer.get(epic)
+            if not reference or not buf or not buf.candles:
+                continue
+            candles = list(buf.candles)
+            fixed = [
+                rescale_candle(c, stream_price_divisor(c.bid_close, reference))
+                for c in candles
+            ]
+            changed = sum(1 for a, b in zip(candles, fixed) if a is not b)
+            if changed:
+                self._buffer.update(epic, fixed)
+                logger.info(
+                    "Buffer of %s: %d candle(s) brought back to the dealing scale",
+                    epic,
+                    changed,
+                )
+
+    async def _ensure_stream_references(self) -> None:
+        """Fetch the reference price of the epics the stream cannot verify.
+
+        The stream drops a candle it cannot bring to the dealing scale — no
+        snapshot price yet and an empty buffer (see
+        ``IGStreamingClient.set_reference_prices``). The tradable refresh normally
+        provides every snapshot; when it failed, or answered for part of the list
+        only, those epics would stay dark until the next one. This asks IG for
+        them alone, at most once every two minutes.
+        """
+        streaming = self._streaming
+        if streaming is None:
+            return
+        missing = streaming.unverified_epics()
+        if not missing:
+            return
+        now = datetime.now(UTC)
+        last = self._reference_fetch_at
+        if last is not None and now - last < timedelta(minutes=2):
+            return
+        self._reference_fetch_at = now
+        try:
+            infos = await self._scanner.get_all_market_infos(missing)
+        except Exception as exc:
+            logger.warning("Stream reference prices: fetch failed: %s", exc)
+            return
+        prices = {m.epic: m.bid for m in infos if m.bid and m.bid > 0}
+        self._reference_prices.update(prices)
+        streaming.set_reference_prices(prices)
+        logger.info(
+            "Stream reference prices: %d of %d missing epic(s) resolved",
+            len(prices),
+            len(missing),
+        )
+
+    def _is_live_buffer(self, buf: EpicBuffer | None) -> bool:
+        """True when ``buf`` printed a candle within ``LIVE_BUFFER_MINUTES``.
+
+        The rolling selector ranks what the market is doing *now*. A buffer that
+        stopped printing — the market closed, left the watch list, or the feed
+        dropped — still scores, on prices that no longer exist; it is left out
+        of the ranking and of the participation count until it prints again.
+        """
+        last = buf.last if buf else None
+        if last is None:
+            return False
+        age = datetime.now(UTC) - last.timestamp
+        return age <= timedelta(minutes=LIVE_BUFFER_MINUTES)
 
     async def _collect_and_analyze(self) -> None:
         """Compute signals for all active epics and open positions on BUY.
@@ -2130,6 +2395,12 @@ class BotScheduler:
         # not at the next hourly refresh. A no-op unless the tier or the pinned
         # open positions actually changed.
         await self._maybe_reselect_risk_tier()
+
+        # A market that comes back on the watch list still holds the candles of
+        # its previous stay: drop what a live buffer would no longer hold.
+        self._drop_outdated_buffers()
+        # And give the stream the reference prices it is still missing.
+        await self._ensure_stream_references()
 
         config = self._build_trade_config()
         epics = [e for e in self._tradable_epics if e not in self._pricing_blacklist]
@@ -2255,6 +2526,8 @@ class BotScheduler:
         allow_short: bool = False,
         allow_reopen: bool = False,
         manual: bool = False,
+        quantity_multiplier: int = 1,
+        max_euro_risk: float | None = None,
     ) -> tuple[Position | None, str | None]:
         """Open ``intent.epic`` under its per-epic lock (single-flight per epic).
 
@@ -2271,6 +2544,12 @@ class BotScheduler:
         ``manual`` marks a human-triggered open (the dashboard Buy/Sell buttons),
         which bypasses the auto-open switch: blocking auto-open stops the *bot*
         from opening, it never takes the buttons away from the user.
+
+        ``quantity_multiplier`` deals that many minimum deal sizes (1 by
+        default); the rolling selector passes the entry's rounded ``size_hint``,
+        with the entry's own ceiling on what one position may risk
+        (``max_euro_risk``, checked by the execution layer on the order's real
+        figures).
 
         Returns ``(position, None)`` on success, ``(None, reason)`` when the gate
         refuses the open, and ``(None, None)`` when IG rejected the order.
@@ -2310,9 +2589,15 @@ class BotScheduler:
                     score=intent.score,
                     price=self._signal_price(intent.direction, buf),
                     name=self._market_name(intent.epic),
+                    size=quantity_multiplier,
                 )
                 return None, NOTIFY_REFUSAL
-            position = await trading.open_from_intent(intent, buf)
+            position = await trading.open_from_intent(
+                intent,
+                buf,
+                quantity_multiplier=quantity_multiplier,
+                max_euro_risk=max_euro_risk,
+            )
             return position, None
 
     def _pending_bets(self) -> list[tuple[str, str]]:
@@ -2771,6 +3056,11 @@ class BotScheduler:
                 else:
                     traded_today = await self._traded_today_epics(session)
                     candidates = [e for e in epics if e not in traded_today]
+                # An order the broker refused today is not sent again today.
+                if self._broker_refused_day != date.today():
+                    self._broker_refused.clear()
+                    self._broker_refused_day = date.today()
+                candidates = [e for e in candidates if e not in self._broker_refused]
                 if not candidates:
                     logger.debug("Rolling select: every epic already used today")
                     return
@@ -2790,6 +3080,7 @@ class BotScheduler:
                     for e in epics
                     if (b := self._buffer.get(e)) is not None
                     and len(b) >= strategy.warmup
+                    and self._is_live_buffer(b)
                 )
                 if ready <= ratio * len(epics):
                     logger.info(
@@ -2829,6 +3120,8 @@ class BotScheduler:
                     buf = self._buffer.get(epic)
                     if not buf or len(buf) < strategy.warmup:
                         continue
+                    if not self._is_live_buffer(buf):
+                        continue  # stopped printing: its score reads the past
                     evaluated += 1
                     intent = strategy.evaluate(epic, buf)
                     if intent and (intent.direction == "BUY" or allow_short):
@@ -2945,9 +3238,23 @@ class BotScheduler:
                 signalled = 0
                 gate_blocked = 0  # candidates rejected by the base open gates
                 wallet_blocked = 0  # candidates the wallet could not cover
-                for intent, buf in ranked:
-                    if opened + signalled >= slots:
+                # Candidates are opened one at a time and the strategy is asked
+                # again before each order (``next_pick``): by default it hands
+                # the ranking back in order, while a ranker whose choice depends
+                # on what is already in the book (``open_basket``) replaces a
+                # refused candidate by the best one that fits the others.
+                remaining = list(ranked)
+                taken: list[tuple[EntryIntent, EpicBuffer]] = []
+                while opened + signalled < slots:
+                    pick = strategy.next_pick(remaining, taken)
+                    if pick is None:
                         break
+                    remaining = [item for item in remaining if item is not pick]
+                    intent, buf = pick
+                    # Whole multiples of the minimum deal size only (see
+                    # ``EntryIntent.size_hint``); 1 for every strategy that
+                    # leaves the hint alone.
+                    multiplier = max(1, round(intent.size_hint))
                     allowed, reason = await trading.can_open_intent(
                         intent,
                         allow_short=allow_short,
@@ -2962,6 +3269,8 @@ class BotScheduler:
                     # Wallet gate: only open while the available balance (minus the
                     # reserve) covers this epic's margin. Unknown margin -> allow.
                     need = funds_map.get(intent.epic)
+                    if need is not None:
+                        need *= multiplier
                     if spendable is not None and need is not None and need > spendable:
                         wallet_blocked += 1
                         logger.info(
@@ -2972,27 +3281,65 @@ class BotScheduler:
                         )
                         continue
                     logger.info(
-                        "Rolling select [%s]: opening %s (score=%.3f)",
+                        "Rolling select [%s]: opening %s (score=%.3f, x%d)",
                         strategy.name,
                         intent.epic,
                         intent.score,
+                        multiplier,
                     )
                     # Single-flight per epic: re-checks the duplicate gate under
                     # the per-epic lock so a manual dashboard open on the same
                     # epic cannot slip a second order through the race window.
-                    position, reason = await self.open_epic_guarded(
-                        trading, intent, buf, allow_short=allow_short
-                    )
+                    try:
+                        position, reason = await self.open_epic_guarded(
+                            trading,
+                            intent,
+                            buf,
+                            allow_short=allow_short,
+                            quantity_multiplier=multiplier,
+                            max_euro_risk=getattr(
+                                strategy, "max_position_risk_eur", None
+                            ),
+                        )
+                    except Exception as exc:
+                        # A read that failed before the order (no network, a
+                        # 5xx on /markets) used to abort the whole pass after
+                        # the first leg, and ``one_series_per_day`` then shut
+                        # the selector on a one-leg basket. Nothing was sent:
+                        # move on to the next pick, and leave this one free to
+                        # be tried again on a later pass.
+                        logger.warning(
+                            "Rolling select [%s]: opening %s failed before the "
+                            "order (%s) — next pick",
+                            strategy.name,
+                            intent.epic,
+                            describe_error(exc),
+                        )
+                        continue
                     if position:
                         opened += 1
+                        taken.append(pick)
                         if spendable is not None and need is not None:
                             spendable -= need
                         self._recorder.info(
                             f"Rolling open: {intent.epic} @ {position.level_open} "
                             f"(score={intent.score:.3f})"
                         )
+                    elif reason is None:
+                        # Gates passed and the order was not taken: the broker
+                        # bounced it, or the execution layer held it back. The
+                        # next pick replaces it, and it is left alone until
+                        # tomorrow.
+                        self._broker_refused.add(intent.epic)
+                        logger.info(
+                            "Rolling select [%s]: %s was refused at the order — "
+                            "not tried again today",
+                            strategy.name,
+                            intent.epic,
+                        )
                     elif reason == NOTIFY_REFUSAL:
                         signalled += 1
+                        taken.append(pick)
                         self._recorder.info(
                             f"Rolling signal: {intent.epic} "
                             f"(score={intent.score:.3f}) — your call"
@@ -3174,8 +3521,16 @@ class BotScheduler:
         async with self._monitor_lock:
             await self._monitor_positions_pass()
 
-    async def _open_day_book(self, session: AsyncSession) -> DayBook:
+    async def _open_day_book(
+        self, session: AsyncSession, positions: Sequence[Position] = ()
+    ) -> DayBook:
         """The day's banked result and flat-cut bill, from today's closed rows.
+
+        For a group-aware profile "the day" is the open day of the legs still
+        running, not the calendar day: a basket carried overnight keeps the
+        legs it banked the day before. Reading the calendar day emptied its
+        book at midnight — the lock state was lost, a locked loser back in
+        profit was no longer closed and the trailing stopped.
 
         The one input the exit domain cannot derive from a curve: it is what makes
         "can today afford to close this stagnating position at a loss?" an
@@ -3191,10 +3546,14 @@ class BotScheduler:
         raises: a read that fails degrades to an empty book (the conservative side
         — nothing is closed on affordability grounds) rather than breaking the pass.
         """
+        book_day = date.today()
+        open_days = [p.date for p in positions if isinstance(p.date, date)]
+        if open_days and self.close_profile.is_group_aware:
+            book_day = min(open_days)
         try:
             result = await session.execute(
                 select(Position.reason_close, Position.euro).where(
-                    Position.date == date.today(),
+                    Position.date == book_day,
                     Position.state == PositionState.CLOSE,
                 )
             )
@@ -3228,7 +3587,7 @@ class BotScheduler:
             # so a budget spent earlier in this very pass is gone for the positions
             # managed after it (two stagnating positions used to close in the same
             # pass, each authorised against the same opening figure).
-            day_book = await self._open_day_book(session)
+            day_book = await self._open_day_book(session, positions)
 
             # Phase 1 — resolve the live bid + buffer for every open position.
             # Done up front so a group-aware profile can see the whole book before
@@ -3251,23 +3610,43 @@ class BotScheduler:
                         "Error reading bid for position %s: %s", position.epic, exc
                     )
 
-            # Group pre-pass — a portfolio-aware close profile (``smartgroup`` in
-            # zone 1) decides the whole-book stop tightening once, from every open
-            # position's live state. The decision logic lives in the exit domain;
-            # this only assembles the members and hands the plan back per position.
+            # Group pre-pass — a portfolio-aware close profile (``smartgroup``,
+            # ``basket``, ``basketlock`` or ``basketguard`` in zone 1) decides
+            # for the whole book
+            # once, from every open position's live state. The decision logic
+            # lives in the exit domain; this only assembles the members and hands
+            # the plan back per position.
             # An ordinary per-position profile yields an empty plan (no behaviour
             # change) since ``is_group_aware`` is False.
             group_plan: dict[int, float] = {}
             group_close: str | None = None
+            leg_closes: dict[int, str] = {}
             self._group_book = None
             if self.close_profile.is_group_aware:
+                # ``basketguard`` judges a leg once, on its market's five-day
+                # trend among other things: a week-old price the buffer does
+                # not hold, read here from the candle store for the legs about
+                # to be judged and for those only.
+                pass_now = datetime.now(UTC)
+                trends: dict[int, float | None] = {}
+                for position, _bid, _buf in resolved:
+                    if self.close_profile.wants_trend(position, pass_now):
+                        trends[position.id] = await self._market_trend(
+                            position.epic, pass_now
+                        )
+                # A leg whose feed went silent (the host just resumed from a
+                # suspend, the stream is still reconnecting) is priced on its
+                # last candle from before the gap. It gets no member, so the
+                # count below skips the plan: banking a "winner" or parking a
+                # stop on a price that no longer exists cannot be undone.
                 members = [
                     member
                     for position, current_bid, buf in resolved
                     if current_bid > 0
+                    and (buf is None or self._is_live_buffer(buf))
                     and (
                         member := self.close_profile.group_member(
-                            position, current_bid, buf
+                            position, current_bid, buf, trend=trends.get(position.id)
                         )
                     )
                     is not None
@@ -3288,6 +3667,21 @@ class BotScheduler:
                         # A whole-book close (``basket``) applies to every open
                         # position this pass, whichever zone each one sits in.
                         group_close = report.close_reason
+                        # ``basketlock`` closes some legs on their own (a winner
+                        # banked, a locked loser back in profit) and keeps the
+                        # others open behind their stops.
+                        leg_closes = report.close_plan
+                        # ``basketguard`` judged some legs this tick: record
+                        # each verdict on its row before acting on it, so the
+                        # leg is never judged a second time.
+                        if report.guard_marks and not await self._record_guard_marks(
+                            session, report, resolved, trends
+                        ):
+                            # Nothing may be sent to the broker on a verdict
+                            # that is not on record, and the session was rolled
+                            # back: the pass ends here, the next one starts
+                            # afresh and judges the legs again.
+                            return
                         if report.review_due:
                             self._raise_basket_review(report, resolved)
                         if report.close_alert_due:
@@ -3296,10 +3690,24 @@ class BotScheduler:
                         # means nothing — only publish a full valuation.
                         if report.disarmed_by is None:
                             self._group_book = GroupBookSnapshot(
-                                total_euro=report.total_euro,
+                                # Once ``basketlock`` has locked the book, the
+                                # figure worth showing is its floor: what the
+                                # day books if every stop is hit.
+                                total_euro=(
+                                    report.floor_euro
+                                    if report.floor_euro is not None
+                                    else report.total_euro
+                                ),
                                 gate_euro=report.gate_euro,
                                 armed=report.armed,
                                 at=datetime.now(UTC),
+                                basket_target=bool(
+                                    self.close_profile.has_basket_target
+                                ),
+                                target_manual=any(
+                                    getattr(m, "target_override", None) is not None
+                                    for m in members
+                                ),
                             )
                         self._log_group_plan(report, resolved)
                 else:
@@ -3319,7 +3727,7 @@ class BotScheduler:
                             current_bid,
                             buf=buf,
                             group_tighten=group_plan.get(position.id),
-                            group_close=group_close,
+                            group_close=group_close or leg_closes.get(position.id),
                             day_book=day_book,
                         )
                         if closed:
@@ -3344,6 +3752,98 @@ class BotScheduler:
                             )
                 except Exception as exc:
                     logger.error("Error monitoring position %s: %s", position.epic, exc)
+
+    async def _market_trend(self, epic: str, now: datetime) -> float | None:
+        """The five-day trend of ``epic`` for ``basketguard``, ``None`` if unknown.
+
+        Two mid prices read from the candle store (the instants and the
+        definition belong to the exit domain, see
+        :mod:`src.exit.zones.basketguard`), cached for the day: the figure does
+        not change between two ticks. Never raises — an unknown trend leaves
+        the leg on its stop, which is the behaviour without the limiter.
+        """
+        lookup = self.close_profile.trend_lookup(now)
+        if lookup is None or self._candle_store is None:
+            return None
+        recent_at, earlier_candidates, tolerance = lookup
+        if now < recent_at:
+            # Today's reference does not exist yet (a leg carried overnight and
+            # judged before the open): unknown, and not to be remembered as such.
+            return None
+        key = (epic, recent_at)
+        if key not in self._trend_cache:
+            recent = await self._candle_store.mid_near(epic, recent_at, tolerance)
+            # One week back; a day or two more when nothing was recorded then.
+            earlier, earlier_at = None, earlier_candidates[0]
+            for candidate in earlier_candidates if recent is not None else ():
+                earlier = await self._candle_store.mid_near(epic, candidate, tolerance)
+                if earlier is not None:
+                    earlier_at = candidate
+                    break
+            trend = self.close_profile.market_trend(recent, earlier)
+            # Yesterday's references are never asked for again.
+            self._trend_cache = {
+                k: v for k, v in self._trend_cache.items() if k[1] == recent_at
+            }
+            self._trend_cache[key] = trend
+            logger.info(
+                "Basket guard trend %s: %s (mid %s at %s, %s at %s)",
+                epic,
+                "unknown" if trend is None else f"{trend:+.4%}",
+                recent,
+                recent_at.isoformat(),
+                earlier,
+                earlier_at.isoformat(),
+            )
+        return self._trend_cache[key]
+
+    async def _record_guard_marks(
+        self,
+        session: AsyncSession,
+        report,
+        resolved: list[tuple],
+        trends: dict[int, float | None],
+    ) -> bool:
+        """Persist what ``basketguard`` decided for the legs it judged this tick.
+
+        The verdict on ``Position.basket_guard`` (and the stop level frozen with
+        it) is what makes a leg judged once, across ticks and restarts. Returns
+        False when the write failed: the session is rolled back — a session left
+        in a failed transaction refuses every later commit, while the orders of
+        the pass would still reach the broker — and the caller must end the pass.
+        """
+        notes: list[str] = []
+        try:
+            for position, _bid, _buf in resolved:
+                mark = report.guard_marks.get(position.id)
+                if mark is None:
+                    continue
+                position.basket_guard = mark
+                level = report.guard_stops.get(position.id)
+                if level is not None:
+                    position.basket_guard_stop = Decimal(str(round(level, 5)))
+                trend = trends.get(position.id)
+                notes.append(
+                    f"Basket guard: {position.epic} {position.direction} -> {mark}"
+                    f"{'' if level is None else f' at {level:.5f}'} "
+                    f"(running {float(position.euro or 0):+.2f}€, low "
+                    f"{float(position.euro_min or 0):+.2f}€, 5-day trend "
+                    f"{'unknown' if trend is None else f'{trend:+.2%}'})"
+                )
+            await session.commit()
+        except Exception as exc:
+            logger.error(
+                "Could not record the basket guard decisions, pass abandoned: %s",
+                exc,
+            )
+            try:
+                await session.rollback()
+            except Exception as rollback_exc:
+                logger.error("Rollback failed too: %s", rollback_exc)
+            return False
+        for note in notes:
+            self._recorder.info(note)
+        return True
 
     def _raise_basket_review(self, report, resolved: list[tuple]) -> None:
         """Notify the user, once a day, that the basket needs their decision.
@@ -3434,6 +3934,47 @@ class BotScheduler:
             )
             return
 
+        if report.phase is not None:
+            # A locked book (``basketlock``) or a judged one (``basketguard``):
+            # what closes, which stops move, and — once locked — the floor the
+            # day keeps if every stop is then hit.
+            logger.info(
+                "Group book: %s — book %.2f€ vs target %.2f€, floor %s "
+                "(live %.2f€), %d position(s), closing %d, tightening %d",
+                # ``guard`` is not a lock: ``basketguard`` acting on a book that
+                # has not reached its target (stops pulled in, a leg cut).
+                "GUARD" if report.phase == "guard" else f"LOCK ({report.phase})",
+                report.total_euro,
+                report.gate_euro,
+                (
+                    f"{report.floor_euro:.2f}€"
+                    if report.floor_euro is not None
+                    else "unknown"
+                ),
+                live_euro,
+                len(report.valuations),
+                len(report.close_plan),
+                len(report.plan),
+            )
+            for v in report.valuations:
+                logger.debug(
+                    "Group member %s (%s): live %.2f€, follower=%.5f, %s",
+                    v.position_id,
+                    epics.get(v.position_id, "?"),
+                    v.euro,
+                    v.level_follower,
+                    (
+                        f"close ({report.close_plan[v.position_id]})"
+                        if v.position_id in report.close_plan
+                        else (
+                            f"stop -> {report.plan[v.position_id]:.5f}"
+                            if v.position_id in report.plan
+                            else "keeps its stop"
+                        )
+                    ),
+                )
+            return
+
         if report.close_only:
             # A close-only group decision (``basket``): there are no stops to
             # move, only the book total against its target.
@@ -3508,6 +4049,10 @@ class BotScheduler:
                     live = await trading.sync_open_positions()
                 except Exception as exc:
                     logger.error("Position sync failed: %s", exc)
+                    return
+                if trading.sync_fetch_failed:
+                    # IG's list could not be read: nothing was refreshed, so the
+                    # "as of" stamp below must keep showing the last real sync.
                     return
                 for closed in trading.reconciled_closed:
                     await self._revert_after_stop_loss(session, closed, config)
@@ -3751,6 +4296,61 @@ class BotScheduler:
         if self._tradable_epics and self._candle_store is not None:
             await self._rehydrate_buffer(self._tradable_epics)
         await self._record_job_run("daily_reset")
+
+    def _load_market_hours(self) -> None:
+        """(Re)load IG's published trading hours from ``market_hours_file``.
+
+        A missing or malformed file keeps the previous table (empty at first) and
+        is logged as an error: the dashboard then relies on the learned closes.
+        """
+        path = getattr(self._settings, "market_hours_file", None)
+        if not isinstance(path, str) or not path:
+            return
+        try:
+            self._market_hours = MarketHours.load(path)
+        except ValueError as exc:
+            logger.error("Published market hours not loaded: %s", exc)
+            return
+        logger.info(
+            "Published market hours loaded for %d epics (IG pages of %s)",
+            len(self._market_hours),
+            self._market_hours.as_of,
+        )
+
+    async def _refresh_session_hours(self) -> None:
+        """Reload the published market hours and re-learn the closes from candles.
+
+        The published hours come from a local file; the learned closes from the
+        candle table and the recent weekly archives (never IG), the learning pass
+        running in a worker thread so the event loop stays free. A failure keeps
+        the previous result: the dashboard just shows what it knew, or nothing.
+
+        Every learned close the published hours do not account for is logged as a
+        warning: the page is out of date, or the epic is mapped to the wrong row.
+        """
+        self._load_market_hours()
+        if self._candle_store is None:
+            return
+        try:
+            minutes = await self._candle_store.candle_minutes()
+            closes = await asyncio.to_thread(learn_session_closes, minutes)
+        except Exception as exc:
+            logger.error("Market-close learning failed: %s", exc)
+            return
+        self._session_hours.update(closes)
+        logger.info(
+            "Market closes learned for %d of %d epics with candle history",
+            len(closes),
+            len(minutes),
+        )
+        for line in find_divergences(
+            self._market_hours,
+            {
+                epic: [close.minute_utc for close in epic_closes]
+                for epic, epic_closes in closes.items()
+            },
+        ):
+            logger.warning("Market hours disagree — %s", line)
 
     async def _dump_and_purge_candles(self) -> None:
         """Export candles past the retention window to disk, then delete them."""

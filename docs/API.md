@@ -134,7 +134,7 @@ ______________________________________________________________________
 
 IG enforces per-account rate limits. All calls are routed through `APIQueue` + `APIGuard`:
 
-- **30 requests/minute** (the IG per-account limit; also half the per-API-key limit)
+- **25 requests/minute** (5 under the IG per-account limit of 30: the session calls bypass the guard)
 - **20 requests/second** (burst ceiling — the per-minute cap always bites first)
 - Quota blocks trigger automatic wait + resume
 

@@ -13,6 +13,7 @@ Responsibilities:
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import logging
 from datetime import UTC, datetime, timedelta
@@ -73,6 +74,13 @@ _DUMP_FIELDS = [
     "offer_low",
     "volume",
 ]
+
+
+def _epoch_minute(moment: datetime) -> int:
+    """Minutes since the Unix epoch, a naive ``moment`` being read as UTC."""
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return int(moment.timestamp()) // 60
 
 
 class EpicCandleStats:
@@ -192,6 +200,130 @@ class CandleStore:
         """
         records = await self.fetch(epic, since=since, until=until)
         return [record_to_candle(r) for r in records]
+
+    async def mid_near(
+        self, epic: str, moment: datetime, tolerance: timedelta
+    ) -> float | None:
+        """Mid close of the last candle of ``epic`` closed just before ``moment``.
+
+        "Just before" is within ``tolerance``. Read from the live table, then
+        from the weekly archive of ``moment``: the retention purge runs at
+        startup, so a candle exactly one retention window old is in one or the
+        other depending on when the bot was started that day. ``None`` when
+        neither holds one, or when the read fails — a missing reference must
+        never break the caller's pass.
+        """
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=UTC)
+        since = moment - tolerance
+        try:
+            async with self._session_factory() as session:
+                record = (
+                    await session.scalars(
+                        select(CandleRecord)
+                        .where(
+                            CandleRecord.epic == epic,
+                            CandleRecord.timestamp >= since,
+                            CandleRecord.timestamp <= moment,
+                        )
+                        .order_by(CandleRecord.timestamp.desc())
+                        .limit(1)
+                    )
+                ).first()
+            if record is not None:
+                return (record.bid_close + record.offer_close) / 2
+            path = self._dump_dir / f"candles_{iso_week_label(moment)}.csv"
+            return await asyncio.to_thread(
+                self._read_archive_mid, path, epic, since, moment
+            )
+        except Exception as exc:
+            logger.warning("No reference price for %s at %s: %s", epic, moment, exc)
+            return None
+
+    @staticmethod
+    def _read_archive_mid(
+        path: Path, epic: str, since: datetime, until: datetime
+    ) -> float | None:
+        """Mid close of ``epic``'s last archived candle in the window (blocking)."""
+        if not path.exists():
+            return None
+        prefix = f"{epic},"
+        best: tuple[datetime, float] | None = None
+        with path.open("r", encoding="utf-8") as fh:
+            header = next(fh, "").strip().split(",")
+            try:
+                i_bid, i_offer = header.index("bid_close"), header.index("offer_close")
+            except ValueError:
+                return None
+            for line in fh:
+                if not line.startswith(prefix):
+                    continue
+                parts = line.rstrip("\n").split(",")
+                try:
+                    stamp = datetime.fromisoformat(parts[1])
+                    if stamp.tzinfo is None:
+                        stamp = stamp.replace(tzinfo=UTC)
+                    if not since <= stamp <= until:
+                        continue
+                    mid = (float(parts[i_bid]) + float(parts[i_offer])) / 2
+                except (ValueError, IndexError):
+                    continue
+                if best is None or stamp > best[0]:
+                    best = (stamp, mid)
+        return best[1] if best else None
+
+    async def candle_minutes(self, archive_weeks: int = 5) -> dict[str, set[int]]:
+        """Return, per epic, the epoch minutes at which a candle was recorded.
+
+        Covers the live table plus the weekly archives of the current ISO week
+        and the ``archive_weeks`` before it — enough history to see a market's
+        daily close recur (:mod:`src.markets.session_hours`) while staying
+        recent enough to follow a daylight-saving shift. Only the epic and the
+        timestamp are read, so several weeks cost about a second; the archive
+        files are parsed in a worker thread, never on the event loop.
+        """
+        minutes: dict[str, set[int]] = {}
+        async with self._session_factory() as session:
+            rows = await session.execute(
+                select(CandleRecord.epic, CandleRecord.timestamp)
+            )
+            for epic, timestamp in rows.all():
+                minutes.setdefault(epic, set()).add(_epoch_minute(timestamp))
+
+        now = datetime.now(UTC)
+        labels = {
+            iso_week_label(now - timedelta(weeks=back))
+            for back in range(archive_weeks + 1)
+        }
+        paths = [self._dump_dir / f"candles_{label}.csv" for label in sorted(labels)]
+        archived = await asyncio.to_thread(self._read_archive_minutes, paths)
+        for epic, epic_minutes in archived.items():
+            minutes.setdefault(epic, set()).update(epic_minutes)
+        return minutes
+
+    @staticmethod
+    def _read_archive_minutes(paths: list[Path]) -> dict[str, set[int]]:
+        """Read ``epic -> epoch minutes`` from archive CSV files (blocking I/O).
+
+        Missing files are skipped, and so is any line that does not parse — an
+        archive is a best-effort history here, never a reason to fail.
+        """
+        minutes: dict[str, set[int]] = {}
+        for path in paths:
+            if not path.exists():
+                continue
+            with path.open("r", encoding="utf-8") as fh:
+                next(fh, None)  # header
+                for line in fh:
+                    parts = line.split(",", 2)
+                    if len(parts) < 2:
+                        continue
+                    try:
+                        moment = datetime.fromisoformat(parts[1])
+                    except ValueError:
+                        continue
+                    minutes.setdefault(parts[0], set()).add(_epoch_minute(moment))
+        return minutes
 
     async def epics_with_data(self) -> list[EpicCandleStats]:
         """Return per-epic candle counts and time ranges for the index page."""

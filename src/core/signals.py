@@ -75,6 +75,9 @@ class EntrySignal:
         kind: ``"entry"`` for a proposed open, ``"review"`` for a request to
             decide on positions already held (see the module docstring).
         note: Free text shown with a review (empty for an entry signal).
+        size: Minimum deal sizes the bot would have dealt (1 unless the entry
+            strategy sizes its positions). The manual open that answers this
+            signal deals the same multiple, so notify mode keeps the sizing.
     """
 
     id: int
@@ -88,10 +91,12 @@ class EntrySignal:
     dismissed_at: datetime | None = None
     kind: str = "entry"
     note: str = ""
+    size: int = 1
 
     def as_dict(self) -> dict:
         """Return the JSON shape consumed by the dashboard."""
         return {
+            "size": int(self.size),
             "id": self.id,
             "epic": self.epic,
             "direction": self.direction,
@@ -145,6 +150,7 @@ class SignalBook:
         name: str = "",
         kind: str = "entry",
         note: str = "",
+        size: int = 1,
     ) -> EntrySignal | None:
         """Raise a signal on ``epic`` unless it is still in cooldown.
 
@@ -165,6 +171,7 @@ class SignalBook:
             name=name,
             kind=kind,
             note=note,
+            size=max(1, int(size)),
         )
         self._signals.append(signal)
         self._version += 1
@@ -209,6 +216,17 @@ class SignalBook:
         self._signals.clear()
 
     # ── reads ───────────────────────────────────────────────────────────────
+    def pending_size(self, epic: str, direction: str) -> int:
+        """Size of the pending entry signal on ``epic`` for that side, else 1."""
+        for signal in self.pending():
+            if (
+                signal.kind == "entry"
+                and signal.epic == epic
+                and signal.direction == direction.upper()
+            ):
+                return max(1, int(signal.size))
+        return 1
+
     def pending(self) -> list[EntrySignal]:
         """Return the live, undismissed signals — newest first."""
         self._purge()

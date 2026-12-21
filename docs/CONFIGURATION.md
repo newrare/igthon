@@ -11,13 +11,25 @@ ______________________________________________________________________
 
 ## IG API credentials
 
-| Variable        | Required | Description                                      |
-| --------------- | -------- | ------------------------------------------------ |
-| `IG_ENV`        |          | `demo` (default) or `live`                       |
-| `IG_API_KEY`    | ✓        | Your IG API key (Settings → API in your account) |
-| `IG_USERNAME`   | ✓        | IG account username                              |
-| `IG_PASSWORD`   | ✓        | IG account password                              |
-| `IG_ACCOUNT_ID` | ✓        | IG account ID (shown in the web portal)          |
+Both accounts are defined side by side; `IG_ENV` alone selects which one the
+bot logs in with, so switching account is a one-word edit. The dashboard shows
+a big **DEMO** (blue) or **LIVE** (red) banner at the top, and the browser tab
+title starts with `[DEMO]` / `[LIVE]`.
+
+| Variable             | Required      | Description                                     |
+| -------------------- | ------------- | ----------------------------------------------- |
+| `IG_ENV`             |               | `demo` (default) or `live`                      |
+| `IG_DEMO_API_KEY`    | ✓ when `demo` | Demo API key (Settings → API in your account)   |
+| `IG_DEMO_USERNAME`   | ✓ when `demo` | Demo account username                           |
+| `IG_DEMO_PASSWORD`   | ✓ when `demo` | Demo account password                           |
+| `IG_DEMO_ACCOUNT_ID` | ✓ when `demo` | Demo account ID (shown in the web portal)       |
+| `IG_LIVE_API_KEY`    | ✓ when `live` | Live API key — a demo key does not work on live |
+| `IG_LIVE_USERNAME`   | ✓ when `live` | Live account username (not the demo one)        |
+| `IG_LIVE_PASSWORD`   | ✓ when `live` | Live account password                           |
+| `IG_LIVE_ACCOUNT_ID` | ✓ when `live` | Live account ID (shown in the web portal)       |
+
+The selected set must be complete: startup fails and names the empty variables
+otherwise. The other set may stay empty.
 
 The base URL is derived automatically:
 
@@ -74,11 +86,12 @@ ______________________________________________________________________
 
 ## Candle persistence
 
-| Variable                 | Default                        | Description                                                                                                                                                                                |
-| ------------------------ | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `CANDLE_RETENTION_DAYS`  | `7`                            | Days of candles kept in DB before per-week CSV archive + deletion                                                                                                                          |
-| `CANDLE_DUMP_DIR`        | `./dumps`                      | Directory for per-week candle archives (`candles_<year>-W<week>.csv`), read by the [backtester](BACKTESTING.md)                                                                            |
-| `BACKTEST_CONTRACT_FILE` | `./config/euro_per_point.json` | `epic → € per point` table giving the [backtester](BACKTESTING.md) its euro P&L. Filled once by `python -m src.scripts.dump_euro_per_point`; a missing file only disables the euro figures |
+| Variable                 | Default                        | Description                                                                                                                                                                                                                                           |
+| ------------------------ | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CANDLE_RETENTION_DAYS`  | `7`                            | Days of candles kept in DB before per-week CSV archive + deletion                                                                                                                                                                                     |
+| `CANDLE_DUMP_DIR`        | `./dumps`                      | Directory for per-week candle archives (`candles_<year>-W<week>.csv`), read by the [backtester](BACKTESTING.md)                                                                                                                                       |
+| `BACKTEST_CONTRACT_FILE` | `./config/euro_per_point.json` | `epic → € per point` table giving the [backtester](BACKTESTING.md) its euro P&L. Filled once by `python -m src.scripts.dump_euro_per_point`; a missing file only disables the euro figures                                                            |
+| `MARKET_HOURS_FILE`      | `./config/market_hours.json`   | Trading hours IG publishes on its help pages, per epic — what the dashboard's [market close](USE.md#market-close-until-when-a-position-can-be-managed) reads. Display only; a missing or malformed file falls back to the closes learned from candles |
 
 ______________________________________________________________________
 
@@ -162,11 +175,12 @@ exclusion-reason column.
 
 ### Opening and closing
 
-| Variable                | Default    | Description                                                                                                             |
-| ----------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `ALLOW_SAME_DAY_REOPEN` | *required* | `false` = one opening per epic per day (BUY or SELL); `true` = re-open once the epic is flat                            |
-| `ALLOW_RECOVERY_REVERT` | *required* | `true` = open the opposite side at once when a trade is stopped out at a loss on its opening stop                       |
-| `OPEN_MODE`             | *required* | `auto` = the bot places the order itself; `notify` = it raises a dashboard signal + browser notification and you decide |
+| Variable                | Default    | Description                                                                                                                                    |
+| ----------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ALLOW_SAME_DAY_REOPEN` | *required* | `false` = one opening per epic per day (BUY or SELL); `true` = re-open once the epic is flat                                                   |
+| `ALLOW_RECOVERY_REVERT` | *required* | `true` = open the opposite side at once when a trade is stopped out at a loss on its opening stop                                              |
+| `OPEN_MODE`             | *required* | `auto` = the bot places the order itself; `notify` = it raises a dashboard signal + browser notification and you decide                        |
+| `BASKET_GUARD_SWITCH`   | `13:00`    | Paris time (`HH:MM`) from which `CLOSE_ZONESTART=basketguard` judges a still-open basket leg by leg ([open_basket](strategies/open_basket.md)) |
 
 `ALLOW_SAME_DAY_REOPEN` is **global to every entry strategy** and required (no
 code default — a missing value stops startup). With `false`, an epic that already

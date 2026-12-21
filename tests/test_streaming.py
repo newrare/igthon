@@ -5,13 +5,15 @@ no background threads. The thread→loop bridge is exercised with a synchronous
 fake loop whose ``call_soon_threadsafe`` runs the callback inline.
 """
 
+from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 
 from src.core.config import Settings
 from src.feed import streaming as streaming_module
-from src.feed.price_buffer import PriceBuffer
+from src.feed.price_buffer import PriceBuffer, rescale_candle, stream_price_divisor
 from src.feed.streaming import (
     IGStreamingClient,
     _CandleListener,
@@ -290,6 +292,81 @@ async def test_connect_sets_credentials(settings, fake_client, patch_lib):
 # --------------------------------------------------------------------- reconnection
 
 
+async def test_reconnect_is_skipped_when_the_session_recovered_on_its_own(
+    settings, fake_client, patch_lib
+):
+    # WILL-RETRY scheduled a reconnect, but the library reconnected during the
+    # backoff sleep: the live session must not be torn down.
+    streamer = IGStreamingClient(fake_client, PriceBuffer(), settings)
+    streamer._reconnect_delay = 0
+    await streamer.start()
+    await streamer.set_epics(["EPIC.A"])
+    old_ls = streamer._ls
+    streamer._connected = True
+    streamer._reconnecting = True
+
+    await streamer._reconnect()
+
+    assert streamer._ls is old_ls
+    assert old_ls.disconnected is False
+    assert fake_client.session.fetch_session_tokens.await_count == 1
+    assert streamer._reconnecting is False
+
+
+async def test_forced_reconnect_rebuilds_a_connected_session(
+    settings, fake_client, patch_lib
+):
+    streamer = IGStreamingClient(fake_client, PriceBuffer(), settings)
+    streamer._reconnect_delay = 0
+    await streamer.start()
+    old_ls = streamer._ls
+    streamer._connected = True
+
+    await streamer.ensure_connected(force=True)
+
+    assert streamer._ls is not old_ls
+
+
+async def test_reconnect_network_failure_warns_without_traceback(
+    settings, fake_client, patch_lib, caplog
+):
+    # The host has no route to IG (resuming from sleep): expected, retried by
+    # the health check — a one-line WARNING, never an ERROR with a traceback.
+    streamer = IGStreamingClient(fake_client, PriceBuffer(), settings)
+    streamer._reconnect_delay = 0
+    await streamer.start()
+    fake_client.session.fetch_session_tokens = AsyncMock(
+        side_effect=httpx.ConnectError("[Errno 8] nodename nor servname provided")
+    )
+
+    with caplog.at_level("WARNING", logger="src.feed.streaming"):
+        await streamer._reconnect()
+
+    failed = [r for r in caplog.records if "reconnect failed" in r.getMessage()]
+    assert [r.levelname for r in failed] == ["WARNING"]
+    assert failed[0].exc_info is None
+    assert "network unreachable" in failed[0].getMessage()
+    assert streamer._reconnecting is False  # released for the next attempt
+
+
+async def test_reconnect_unexpected_failure_keeps_its_traceback(
+    settings, fake_client, patch_lib, caplog
+):
+    streamer = IGStreamingClient(fake_client, PriceBuffer(), settings)
+    streamer._reconnect_delay = 0
+    await streamer.start()
+    fake_client.session.fetch_session_tokens = AsyncMock(
+        side_effect=ValueError("bad token payload")
+    )
+
+    with caplog.at_level("WARNING", logger="src.feed.streaming"):
+        await streamer._reconnect()
+
+    failed = [r for r in caplog.records if "reconnect failed" in r.getMessage()]
+    assert [r.levelname for r in failed] == ["ERROR"]
+    assert failed[0].exc_info is not None
+
+
 async def test_reconnect_refetches_tokens_and_resubscribes(
     settings, fake_client, patch_lib
 ):
@@ -409,3 +486,94 @@ async def test_ensure_connected_skips_when_reconnect_in_flight(
 
     assert await streamer.ensure_connected() is False
     assert fake_client.session.fetch_session_tokens.await_count == 1
+
+
+# ------------------------------------------------------------- dealing scale
+
+
+def test_a_point_quoted_candle_is_brought_back_to_the_dealing_scale(
+    settings, fake_client
+):
+    # 2026-11-06: the feed started quoting GBP/USD at 13098.7 while the REST
+    # snapshot (and every order level) stayed at 1.30987.
+    buffer = PriceBuffer()
+    streaming = IGStreamingClient(fake_client, buffer, settings)
+    streaming.set_reference_prices({"EPIC": 0.01})  # stream closes at 100.5
+
+    streaming.on_candle("EPIC", _make_candle())
+
+    last = buffer.get("EPIC").last
+    assert last.bid_close == pytest.approx(0.01005)
+    assert last.spread == pytest.approx(_make_candle().spread / 10_000)
+
+
+def test_a_candle_already_on_the_dealing_scale_is_left_alone(settings, fake_client):
+    buffer = PriceBuffer()
+    streaming = IGStreamingClient(fake_client, buffer, settings)
+    streaming.set_reference_prices({"EPIC": 99.0})
+
+    streaming.on_candle("EPIC", _make_candle())
+
+    assert buffer.get("EPIC").last == _make_candle()
+
+
+def test_without_a_snapshot_the_buffer_is_the_reference(settings, fake_client):
+    buffer = PriceBuffer()
+    streaming = IGStreamingClient(fake_client, buffer, settings)
+    earlier = rescale_candle(_make_candle(), 100.0)
+    earlier.timestamp -= timedelta(minutes=1)
+    buffer.add_candle("EPIC", earlier)
+
+    streaming.on_candle("EPIC", _make_candle())
+
+    assert buffer.get("EPIC").last.bid_close == pytest.approx(1.005)
+
+
+def test_the_rescaled_candle_is_the_one_persisted_and_notified(settings, fake_client):
+    buffer = PriceBuffer()
+    seen: list[float] = []
+    streaming = IGStreamingClient(fake_client, buffer, settings)
+    streaming.add_candle_listener(lambda epic, candle: seen.append(candle.bid_close))
+    streaming.set_reference_prices({"EPIC": 1.0, "IGNORED": 0.0})
+
+    streaming.on_candle("EPIC", _make_candle())
+
+    assert seen == [pytest.approx(1.005)]
+
+
+@pytest.mark.parametrize(
+    ("stream", "reference", "divisor"),
+    [
+        (13098.7, 1.30987, 10_000.0),
+        (15871.0, 158.822, 100.0),
+        (24383.2, 24.41, 1_000.0),
+        (1.09581, 1.09573, 1.0),
+        (49079.7, 49500.0, 1.0),
+        (3571.0, 0.0, 1.0),
+        (0.0, 3571.0, 1.0),
+    ],
+)
+def test_stream_price_divisor(stream, reference, divisor):
+    assert stream_price_divisor(stream, reference) == divisor
+
+
+def test_an_unverifiable_candle_is_not_stored_when_the_scale_is_verified(
+    settings, fake_client
+):
+    buffer = PriceBuffer()
+    seen: list[str] = []
+    streaming = IGStreamingClient(
+        fake_client, buffer, settings, verify_price_scale=True
+    )
+    streaming.add_candle_listener(lambda epic, candle: seen.append(epic))
+
+    streaming.on_candle("EPIC", _make_candle())  # no snapshot, empty buffer
+
+    assert buffer.get("EPIC") is None and seen == []
+    assert streaming.unverified_epics() == ["EPIC"]
+
+    streaming.set_reference_prices({"EPIC": 100.0})
+    streaming.on_candle("EPIC", _make_candle())
+
+    assert buffer.get("EPIC").last == _make_candle() and seen == ["EPIC"]
+    assert streaming.unverified_epics() == []

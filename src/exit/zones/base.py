@@ -100,10 +100,15 @@ class DayBook:
             the flat cuts and the ``never_opened`` phantoms. Can be negative.
         flat_cut_euro: Euros already spent today on flat cuts, as a positive
             number.
+        reasons: The ``reason_close`` values seen today (phantoms excluded). Not
+            a figure, so it never takes part in comparing two books; read by the
+            ``basketlock`` close to know its book already locked (see
+            :mod:`src.exit.zones.basketlock`).
     """
 
     realized_euro: float = 0.0
     flat_cut_euro: float = 0.0
+    reasons: frozenset[str] = field(default=frozenset(), compare=False)
 
     def after_close(self, reason: str | None, euro: float | None) -> DayBook:
         """The book once a position has closed for ``reason`` at ``euro``.
@@ -114,10 +119,13 @@ class DayBook:
         value = float(euro or 0.0)
         if reason == _PHANTOM_CLOSE_REASON:
             return self
+        reasons = self.reasons | {reason} if reason else self.reasons
         if reason == FLAT_CUT_CLOSE_REASON:
             # A flat cut in profit costs nothing; only the losses are billed.
-            return DayBook(self.realized_euro, self.flat_cut_euro + max(0.0, -value))
-        return DayBook(self.realized_euro + value, self.flat_cut_euro)
+            return DayBook(
+                self.realized_euro, self.flat_cut_euro + max(0.0, -value), reasons
+            )
+        return DayBook(self.realized_euro + value, self.flat_cut_euro, reasons)
 
     @classmethod
     def from_closes(cls, closes) -> DayBook:
@@ -232,6 +240,12 @@ class StopContext:
     #: profile, but a :class:`~src.core.reading.PositionReading` slices the
     #: *unbounded* buffer itself so it can expose both views at once.
     opened_at: datetime | None = None
+    #: Distance, in price units, between the close-out price at the open and the
+    #: stop the position opened with — the spread is not part of it. Frozen at
+    #: open, unlike :attr:`level_follower` which ratchets; 0 when the caller does
+    #: not know it. Read by :class:`~src.exit.zones.daytrail.DayTrailStop`, which
+    #: keeps exactly this distance behind the best price since the open.
+    open_stop_distance: float = 0.0
     #: The day's running result and flat-cut bill (see :class:`DayBook`), empty
     #: when the caller does not track it. Read by
     #: :class:`~src.exit.zones.adaptive.AdaptiveReadStop` to decide whether closing

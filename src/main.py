@@ -111,6 +111,10 @@ async def _run_connected(
             buffer,
             settings,
             on_candle_persist=candle_store.save,
+            # The scheduler hands over the REST snapshot prices at each tradable
+            # refresh; until the first one, a candle that cannot be checked
+            # against it (or against the rehydrated buffer) is not stored.
+            verify_price_scale=True,
         )
         await streaming.start()
 
@@ -189,7 +193,11 @@ async def run_bot(
     recorder = Recorder(settings)
     session_factory = create_session_factory(settings)
     error_log = APIErrorLog(max_entries=20)
-    guard = APIGuard(max_per_minute=30, max_per_second=20)
+    # 25, not IG's 30: the login, token refresh and streaming-token calls reach
+    # IG without passing through the guard, and at 30 every restart's epic
+    # discovery drew a 403 exceeded-api-key-allowance that blocked all calls —
+    # orders included — for two minutes.
+    guard = APIGuard(max_per_minute=25, max_per_second=20)
 
     # The .env file is the single source of truth for the open / stop / close
     # selection. Validate it up front: a missing or unknown name must not start
@@ -295,7 +303,7 @@ async def run_bot(
             if not with_web:
                 logger.error(
                     "Cannot start without an IG connection — exiting. "
-                    "Check IG_API_KEY and credentials in .env."
+                    "Check the IG_DEMO_* / IG_LIVE_* credentials in .env."
                 )
                 break
             logger.info(
